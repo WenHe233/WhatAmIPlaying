@@ -119,39 +119,60 @@ jobs:
             throw 'FATAL: Headless daemon exited before module & memory sampling succeeded.'
           }
 
-          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|av_libglesv2|d3d11' }
+          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|libHarfBuzzSharp|av_libglesv2|d3d11|dxgi' }
           if ($forbidden) {
             throw "FATAL: Forbidden UI/GPU module(s) loaded in headless daemon: $($forbidden -join ', ')"
           }
 
           $maxPrivateMb = [Math]::Round($maxPrivateBytes / 1MB, 2)
           Write-Host "Headless daemon peak PrivateMemorySize64: $maxPrivateMb MB (budget <= 40 MB)"
-          Write-Host "Headless daemon sampled module count: $($observedModules.Count) (zero Skia/ANGLE/D3D11)"
+          Write-Host "Headless daemon sampled module count: $($observedModules.Count) (zero Skia/HarfBuzz/ANGLE/D3D11/DXGI)"
           if ($maxPrivateBytes -gt 40MB) {
             throw "FATAL: Headless daemon PrivateMemorySize64 ($maxPrivateMb MB) exceeded 40 MB budget!"
           }
 
-          # 2. UI subprocess smoke test: verify --ui initializes cleanly under /DEPENDENTLOADFLAG:0x800
+          # 2. Live concurrent --ui subprocess smoke test against an active headless daemon (exercises Named Pipe + Avalonia + /DEPENDENTLOADFLAG:0x800)
+          $liveDaemonOut = Join-Path $env:RUNNER_TEMP 'waip-live-daemon-stdout.log'
+          $liveDaemonErr = Join-Path $env:RUNNER_TEMP 'waip-live-daemon-stderr.log'
           $uiOut = Join-Path $env:RUNNER_TEMP 'waip-ui-stdout.log'
           $uiErr = Join-Path $env:RUNNER_TEMP 'waip-ui-stderr.log'
-          $ui = Start-Process -FilePath $exe `
-            -ArgumentList '--ui', '--ci-smoke-test' `
-            -RedirectStandardOutput $uiOut `
-            -RedirectStandardError $uiErr `
+
+          $liveDaemon = Start-Process -FilePath $exe `
+            -ArgumentList '--minimized' `
+            -RedirectStandardOutput $liveDaemonOut `
+            -RedirectStandardError $liveDaemonErr `
             -PassThru
+          try {
+            Start-Sleep -Milliseconds 1500
+            if ($liveDaemon.HasExited) {
+              if (Test-Path $liveDaemonErr) { Get-Content $liveDaemonErr | Write-Host }
+              throw "FATAL: Live headless daemon exited prematurely before --ui smoke test (ExitCode=$($liveDaemon.ExitCode))."
+            }
 
-          $uiExited = $ui.WaitForExit(20000)
-          if (-not $uiExited) {
-            Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
-            throw 'FATAL: --ui --ci-smoke-test timed out after 20s.'
-          }
-          if ($ui.ExitCode -ne 0) {
-            if (Test-Path $uiOut) { Get-Content $uiOut | Write-Host }
-            if (Test-Path $uiErr) { Get-Content $uiErr | Write-Host }
-            throw "FATAL: --ui --ci-smoke-test failed with exit code $($ui.ExitCode)."
+            $ui = Start-Process -FilePath $exe `
+              -ArgumentList '--ui', '--ci-smoke-test' `
+              -RedirectStandardOutput $uiOut `
+              -RedirectStandardError $uiErr `
+              -PassThru
+
+            $uiExited = $ui.WaitForExit(20000)
+            if (-not $uiExited) {
+              Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
+              throw 'FATAL: --ui --ci-smoke-test timed out after 20s.'
+            }
+            if ($ui.ExitCode -ne 0) {
+              if (Test-Path $uiOut) { Get-Content $uiOut | Write-Host }
+              if (Test-Path $uiErr) { Get-Content $uiErr | Write-Host }
+              throw "FATAL: --ui --ci-smoke-test failed with exit code $($ui.ExitCode)."
+            }
+          } finally {
+            if ($liveDaemon -and -not $liveDaemon.HasExited) {
+              Stop-Process -Id $liveDaemon.Id -Force -ErrorAction SilentlyContinue
+              $liveDaemon.WaitForExit(5000) | Out-Null
+            }
           }
 
-          Write-Host 'Windows headless daemon + --ui smoke gate PASSED.'
+          Write-Host 'Windows headless daemon + live --ui smoke gate PASSED.'
 
       - name: Upload Windows x64 preview artifact
         uses: actions/upload-artifact@v4

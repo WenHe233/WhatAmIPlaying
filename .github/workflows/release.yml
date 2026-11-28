@@ -37,14 +37,17 @@ jobs:
       - name: Resolve release version metadata
         id: meta
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
 
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            RAW_VER="${{ inputs.version }}"
+            RAW_VER="${INPUT_VERSION}"
             VER="${RAW_VER#v}"
             TAG="v${VER}"
-            IS_PRE="${{ inputs.prerelease }}"
+            IS_PRE="${INPUT_PRERELEASE}"
           else
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#v}"
@@ -55,7 +58,7 @@ jobs:
             fi
           fi
 
-          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "FATAL: Invalid semantic version '$VER'. Expected MAJOR.MINOR.PATCH[-prerelease]."
             exit 1
           fi
@@ -89,7 +92,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-test-results
+          name: test-results-trx
           path: ./TestResults/*.trx
           retention-days: 14
 
@@ -171,7 +174,7 @@ jobs:
             throw 'FATAL: Failed to sample headless daemon process before exit.'
           }
 
-          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|av_libglesv2|d3d11' }
+          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|libHarfBuzzSharp|av_libglesv2|d3d11|dxgi' }
           if ($forbidden) {
             throw "FATAL: Forbidden UI/GPU module(s) loaded in headless daemon: $($forbidden -join ', ')"
           }
@@ -182,10 +185,39 @@ jobs:
             throw "FATAL: Headless daemon exceeded 40 MB memory budget ($maxPrivateMb MB)!"
           }
 
-          $ui = Start-Process -FilePath $exe -ArgumentList '--ui', '--ci-smoke-test' -PassThru
-          if (-not $ui.WaitForExit(20000) -or $ui.ExitCode -ne 0) {
-            Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
-            throw "FATAL: --ui --ci-smoke-test failed (ExitCode=$($ui.ExitCode))."
+          $liveDaemonOut = Join-Path $env:RUNNER_TEMP 'waip-rel-live-daemon-out.log'
+          $liveDaemonErr = Join-Path $env:RUNNER_TEMP 'waip-rel-live-daemon-err.log'
+          $uiOut = Join-Path $env:RUNNER_TEMP 'waip-rel-ui-out.log'
+          $uiErr = Join-Path $env:RUNNER_TEMP 'waip-rel-ui-err.log'
+
+          $liveDaemon = Start-Process -FilePath $exe `
+            -ArgumentList '--minimized' `
+            -RedirectStandardOutput $liveDaemonOut `
+            -RedirectStandardError $liveDaemonErr `
+            -PassThru
+          try {
+            Start-Sleep -Milliseconds 1500
+            if ($liveDaemon.HasExited) {
+              if (Test-Path $liveDaemonErr) { Get-Content $liveDaemonErr | Write-Host }
+              throw "FATAL: Live headless daemon exited prematurely before --ui smoke test (ExitCode=$($liveDaemon.ExitCode))."
+            }
+
+            $ui = Start-Process -FilePath $exe `
+              -ArgumentList '--ui', '--ci-smoke-test' `
+              -RedirectStandardOutput $uiOut `
+              -RedirectStandardError $uiErr `
+              -PassThru
+            if (-not $ui.WaitForExit(20000) -or $ui.ExitCode -ne 0) {
+              if (-not $ui.HasExited) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }
+              if (Test-Path $uiOut) { Get-Content $uiOut | Write-Host }
+              if (Test-Path $uiErr) { Get-Content $uiErr | Write-Host }
+              throw "FATAL: --ui --ci-smoke-test failed (ExitCode=$($ui.ExitCode))."
+            }
+          } finally {
+            if ($liveDaemon -and -not $liveDaemon.HasExited) {
+              Stop-Process -Id $liveDaemon.Id -Force -ErrorAction SilentlyContinue
+              $liveDaemon.WaitForExit(5000) | Out-Null
+            }
           }
 
       - name: Detect configured Windows code-signing method
@@ -289,6 +321,7 @@ jobs:
             -p ./dist/win-x64 `
             -e WhatAmIPlaying.exe `
             --packTitle "WhatAmIPlaying" `
+            --noPortable `
             -o ./releases/win
           if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
 
@@ -576,12 +609,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Windows & Android release artifacts
+      - name: Download Windows release artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          name: release-windows
           path: ./release-assets
-          merge-multiple: true
+
+      - name: Download Android release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: ./release-assets
 
       - name: Copy Obtainium manifest & compute SHA256SUMS.txt
         shell: bash
