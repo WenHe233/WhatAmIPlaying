@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -132,7 +133,7 @@ internal static class JwtExpiryParser
             return false;
 
         byte[] buffer = new byte[maxDecodedLen];
-        if (!Base64Url.TryDecodeFromChars(payloadSegment, buffer, out int written) || written <= 0)
+        if (Base64Url.DecodeFromChars(payloadSegment, buffer, out _, out int written) != OperationStatus.Done || written <= 0)
             return false;
 
         bytes = buffer;
