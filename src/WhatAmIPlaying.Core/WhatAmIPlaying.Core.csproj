@@ -8,4 +8,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Presets\presets_v1.json" LogicalName="WhatAmIPlaying.Core.Presets.presets_v1.json" />
+  </ItemGroup>
 </Project>

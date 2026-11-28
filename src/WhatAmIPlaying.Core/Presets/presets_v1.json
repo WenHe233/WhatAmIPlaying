@@ -1,0 +1,881 @@
+[
+  {
+    "presetId": "genshin-impact-win-cn",
+    "platform": "Windows",
+    "targetPlatformId": "yuanshen.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "原神",
+      "en-US": "Genshin Impact"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "genshin-impact-win-global",
+    "platform": "Windows",
+    "targetPlatformId": "genshinimpact.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "原神",
+      "en-US": "Genshin Impact"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "star-rail-win",
+    "platform": "Windows",
+    "targetPlatformId": "starrail.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "崩坏：星穹铁道",
+      "en-US": "Honkai: Star Rail"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "zzz-win",
+    "platform": "Windows",
+    "targetPlatformId": "zenlesszonezero.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "绝区零",
+      "en-US": "Zenless Zone Zero"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wuthering-waves-win",
+    "platform": "Windows",
+    "targetPlatformId": "client-win64-shipping.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "鸣潮",
+      "en-US": "Wuthering Waves"
+    },
+    "pathContains": "wuthering waves",
+    "category": "game"
+  },
+  {
+    "presetId": "valorant-win",
+    "platform": "Windows",
+    "targetPlatformId": "valorant-win64-shipping.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "无畏契约",
+      "en-US": "VALORANT"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "league-of-legends-win",
+    "platform": "Windows",
+    "targetPlatformId": "league of legends.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "英雄联盟",
+      "en-US": "League of Legends"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "minecraft-java-win",
+    "platform": "Windows",
+    "targetPlatformId": "javaw.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "我的世界 Java 版",
+      "en-US": "Minecraft: Java Edition"
+    },
+    "jvmMainTargetRegex": "(net\\.minecraft|cpw\\.mods|fabricmc|quiltmc|minecraft)",
+    "category": "game"
+  },
+  {
+    "presetId": "minecraft-bedrock-win",
+    "platform": "Windows",
+    "targetPlatformId": "minecraft.windows.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "我的世界 基岩版",
+      "en-US": "Minecraft"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "overwatch-win",
+    "platform": "Windows",
+    "targetPlatformId": "overwatch.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "守望先锋",
+      "en-US": "Overwatch 2"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wow-win",
+    "platform": "Windows",
+    "targetPlatformId": "wow.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "魔兽世界",
+      "en-US": "World of Warcraft"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wow-classic-win",
+    "platform": "Windows",
+    "targetPlatformId": "wowclassic.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "魔兽世界 怀旧服",
+      "en-US": "World of Warcraft Classic"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "diablo-iv-win",
+    "platform": "Windows",
+    "targetPlatformId": "diablo iv.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "暗黑破坏神 IV",
+      "en-US": "Diablo IV"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "hearthstone-win",
+    "platform": "Windows",
+    "targetPlatformId": "hearthstone.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "炉石传说",
+      "en-US": "Hearthstone"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "ffxiv-win",
+    "platform": "Windows",
+    "targetPlatformId": "ffxiv_dx11.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "最终幻想14",
+      "en-US": "FINAL FANTASY XIV"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "tarkov-win",
+    "platform": "Windows",
+    "targetPlatformId": "escapefromtarkov.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "逃离塔科夫",
+      "en-US": "Escape from Tarkov"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "osu-win",
+    "platform": "Windows",
+    "targetPlatformId": "osu!.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "osu!",
+      "en-US": "osu!"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "roblox-win",
+    "platform": "Windows",
+    "targetPlatformId": "robloxplayerbeta.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "Roblox",
+      "en-US": "Roblox"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "honkai-impact-3-win",
+    "platform": "Windows",
+    "targetPlatformId": "bh3.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "崩坏3",
+      "en-US": "Honkai Impact 3rd"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "gf2-exilium-win",
+    "platform": "Windows",
+    "targetPlatformId": "gf2_exilium.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "少女前线2：追放",
+      "en-US": "Girls' Frontline 2: Exilium"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "delta-force-win",
+    "platform": "Windows",
+    "targetPlatformId": "deltaforceclient-win64-shipping.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "三角洲行动",
+      "en-US": "Delta Force"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "infinity-nikki-win",
+    "platform": "Windows",
+    "targetPlatformId": "x6game-win64-shipping.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "无限暖暖",
+      "en-US": "Infinity Nikki"
+    },
+    "pathContains": "nikki",
+    "category": "game"
+  },
+  {
+    "presetId": "arknights-endfield-win",
+    "platform": "Windows",
+    "targetPlatformId": "endfield.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "明日方舟：终末地",
+      "en-US": "Arknights: Endfield"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "genshin-impact-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.yuanshen",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "原神",
+      "en-US": "Genshin Impact"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "genshin-impact-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.ys.bilibili",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "原神",
+      "en-US": "Genshin Impact"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "genshin-impact-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.genshinimpact",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "原神",
+      "en-US": "Genshin Impact"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "star-rail-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.hkrpg",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "崩坏：星穹铁道",
+      "en-US": "Honkai: Star Rail"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "star-rail-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.hkrpg.bilibili",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "崩坏：星穹铁道",
+      "en-US": "Honkai: Star Rail"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "star-rail-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.hoyoverse.hkrpgoversea",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "崩坏：星穹铁道",
+      "en-US": "Honkai: Star Rail"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "zzz-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.nap",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "绝区零",
+      "en-US": "Zenless Zone Zero"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "zzz-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.mihoyo.nap.bilibili",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "绝区零",
+      "en-US": "Zenless Zone Zero"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "zzz-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.hoyoverse.nap",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "绝区零",
+      "en-US": "Zenless Zone Zero"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wuthering-waves-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.kurogame.mingchao",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "鸣潮",
+      "en-US": "Wuthering Waves"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wuthering-waves-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.kurogame.mingchao.bilibili",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "鸣潮",
+      "en-US": "Wuthering Waves"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wuthering-waves-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.kurogame.wutheringwaves.global",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "鸣潮",
+      "en-US": "Wuthering Waves"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "arknights-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.hypergryph.arknights",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "明日方舟",
+      "en-US": "Arknights"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "arknights-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.hypergryph.arknights.bilibili",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "明日方舟",
+      "en-US": "Arknights"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "arknights-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.yostargames.arknights",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "明日方舟",
+      "en-US": "Arknights"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "honor-of-kings-and",
+    "platform": "Android",
+    "targetPlatformId": "com.tencent.tmgp.sgame",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "王者荣耀",
+      "en-US": "Honor of Kings"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "pubg-mobile-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.tencent.tmgp.pubgmhd",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "和平精英",
+      "en-US": "Peacekeeper Elite"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "pubg-mobile-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.tencent.ig",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "PUBG Mobile",
+      "en-US": "PUBG Mobile"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wild-rift-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.tencent.lolm",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "英雄联盟手游",
+      "en-US": "League of Legends: Wild Rift"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "wild-rift-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.riotgames.league.wildrift",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "英雄联盟手游",
+      "en-US": "League of Legends: Wild Rift"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "blue-archive-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.yostar.bluearchive.cn",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "蔚蓝档案",
+      "en-US": "Blue Archive"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "blue-archive-and-global",
+    "platform": "Android",
+    "targetPlatformId": "com.nexon.bluearchive",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "蔚蓝档案",
+      "en-US": "Blue Archive"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "fgo-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.bilibili.fgo",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "命运-冠位指定",
+      "en-US": "Fate/Grand Order"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "azur-lane-and-bili",
+    "platform": "Android",
+    "targetPlatformId": "com.bilibili.azurlane",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "碧蓝航线",
+      "en-US": "Azur Lane"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "reverse-1999-and-cn",
+    "platform": "Android",
+    "targetPlatformId": "com.shenlan.m.reverse1999",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "重返未来：1999",
+      "en-US": "Reverse: 1999"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "minecraft-and",
+    "platform": "Android",
+    "targetPlatformId": "com.mojang.minecraftpe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "我的世界",
+      "en-US": "Minecraft"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "phigros-and",
+    "platform": "Android",
+    "targetPlatformId": "com.pigeongames.phigros",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Phigros",
+      "en-US": "Phigros"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "pjsk-and-jp",
+    "platform": "Android",
+    "targetPlatformId": "com.sega.pjsekai",
+    "tier": "NonSteamGame",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "世界计划 彩色舞台",
+      "en-US": "Project SEKAI"
+    },
+    "category": "game"
+  },
+  {
+    "presetId": "vscode-win",
+    "platform": "Windows",
+    "targetPlatformId": "code.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Visual Studio Code",
+      "en-US": "Visual Studio Code"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "visual-studio-win",
+    "platform": "Windows",
+    "targetPlatformId": "devenv.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Visual Studio",
+      "en-US": "Visual Studio"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "rider-win",
+    "platform": "Windows",
+    "targetPlatformId": "rider64.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "JetBrains Rider",
+      "en-US": "JetBrains Rider"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "idea-win",
+    "platform": "Windows",
+    "targetPlatformId": "idea64.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "IntelliJ IDEA",
+      "en-US": "IntelliJ IDEA"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "blender-win",
+    "platform": "Windows",
+    "targetPlatformId": "blender.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Blender",
+      "en-US": "Blender"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "photoshop-win",
+    "platform": "Windows",
+    "targetPlatformId": "photoshop.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Adobe Photoshop",
+      "en-US": "Adobe Photoshop"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "premiere-win",
+    "platform": "Windows",
+    "targetPlatformId": "adobe premiere pro.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Adobe Premiere Pro",
+      "en-US": "Adobe Premiere Pro"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "davinci-resolve-win",
+    "platform": "Windows",
+    "targetPlatformId": "resolve.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "DaVinci Resolve",
+      "en-US": "DaVinci Resolve"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "clip-studio-paint-win",
+    "platform": "Windows",
+    "targetPlatformId": "clipstudiopaint.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Clip Studio Paint",
+      "en-US": "Clip Studio Paint"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "obs-studio-win",
+    "platform": "Windows",
+    "targetPlatformId": "obs64.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "OBS Studio",
+      "en-US": "OBS Studio"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "fl-studio-win",
+    "platform": "Windows",
+    "targetPlatformId": "fl64.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "FL Studio",
+      "en-US": "FL Studio"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "figma-win",
+    "platform": "Windows",
+    "targetPlatformId": "figma.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Figma",
+      "en-US": "Figma"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "aseprite-win",
+    "platform": "Windows",
+    "targetPlatformId": "aseprite.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Aseprite",
+      "en-US": "Aseprite"
+    },
+    "category": "creative"
+  },
+  {
+    "presetId": "godot-win",
+    "platform": "Windows",
+    "targetPlatformId": "godot.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Godot Engine",
+      "en-US": "Godot Engine"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "unity-editor-win",
+    "platform": "Windows",
+    "targetPlatformId": "unity.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Unity Editor",
+      "en-US": "Unity Editor"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "unreal-editor-win",
+    "platform": "Windows",
+    "targetPlatformId": "unrealeditor.exe",
+    "tier": "WhitelistedApp",
+    "trackingMode": "ForegroundOnly",
+    "displayNameI18n": {
+      "zh-CN": "Unreal Editor",
+      "en-US": "Unreal Editor"
+    },
+    "category": "dev"
+  },
+  {
+    "presetId": "dolphin-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "dolphin.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "Dolphin 模拟器",
+      "en-US": "Dolphin Emulator"
+    },
+    "category": "emulator"
+  },
+  {
+    "presetId": "pcsx2-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "pcsx2-qt.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "PCSX2 模拟器",
+      "en-US": "PCSX2"
+    },
+    "category": "emulator"
+  },
+  {
+    "presetId": "rpcs3-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "rpcs3.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "RPCS3 模拟器",
+      "en-US": "RPCS3"
+    },
+    "category": "emulator"
+  },
+  {
+    "presetId": "ryujinx-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "ryujinx.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "Ryujinx 模拟器",
+      "en-US": "Ryujinx"
+    },
+    "category": "emulator"
+  },
+  {
+    "presetId": "retroarch-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "retroarch.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "RetroArch",
+      "en-US": "RetroArch"
+    },
+    "category": "emulator"
+  },
+  {
+    "presetId": "ppsspp-emu-win",
+    "platform": "Windows",
+    "targetPlatformId": "ppssppwindows64.exe",
+    "tier": "NonSteamGame",
+    "trackingMode": "ProcessLifetime",
+    "displayNameI18n": {
+      "zh-CN": "PPSSPP",
+      "en-US": "PPSSPP"
+    },
+    "category": "emulator"
+  }
+]
