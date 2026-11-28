@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\WhatAmIPlaying.Core\WhatAmIPlaying.Core.csproj" />
+    <ProjectReference Include="..\..\src\WhatAmIPlaying.Steam\WhatAmIPlaying.Steam.csproj" />
+    <ProjectReference Include="..\..\src\WhatAmIPlaying.Sync\WhatAmIPlaying.Sync.csproj" />
   </ItemGroup>
 
   <ItemGroup>
