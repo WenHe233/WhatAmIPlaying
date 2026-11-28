@@ -1,0 +1,654 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.1.0 or 0.1.0-beta.1)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  attestations: write
+  id-token: write
+
+jobs:
+  test-gate:
+    name: Resolve Version & Test Gate
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_VER="${{ inputs.version }}"
+            VER="${RAW_VER#v}"
+            TAG="v${VER}"
+            IS_PRE="${{ inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+            if [[ "$VER" == *-* ]]; then
+              IS_PRE="true"
+            else
+              IS_PRE="false"
+            fi
+          fi
+
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "FATAL: Invalid semantic version '$VER'. Expected MAJOR.MINOR.PATCH[-prerelease]."
+            exit 1
+          fi
+
+          CORE_VER="${VER%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE_VER"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG}, version=${VER}, versionCode=${VERSION_CODE}, prerelease=${IS_PRE}"
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run full release test gate
+        run: |
+          dotnet test tests/WhatAmIPlaying.Tests/WhatAmIPlaying.Tests.csproj \
+            -c Release \
+            --logger "trx;LogFileName=release-test-results.trx" \
+            --results-directory ./TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-results
+          path: ./TestResults/*.trx
+          retention-days: 14
+
+  package-windows:
+    name: Package Windows (NativeAOT + Velopack + Portable)
+    needs: test-gate
+    runs-on: windows-latest
+    outputs:
+      windows_signed: ${{ steps.detect-signing.outputs.windows_signed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Publish Windows NativeAOT (win-x64)
+        shell: pwsh
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+        run: |
+          dotnet publish src/WhatAmIPlaying.Windows/WhatAmIPlaying.Windows.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version="$env:VER" `
+            /p:PublishAot=true `
+            /p:TreatWarningsAsErrors=true `
+            -o ./dist/win-x64
+
+      - name: Headless Skia-free Smoke Test Gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Resolve-Path './dist/win-x64/WhatAmIPlaying.exe'
+
+          $daemonOut = Join-Path $env:RUNNER_TEMP 'waip-rel-daemon-out.log'
+          $daemonErr = Join-Path $env:RUNNER_TEMP 'waip-rel-daemon-err.log'
+          $p = Start-Process -FilePath $exe `
+            -ArgumentList '--minimized', '--ci-smoke-test' `
+            -RedirectStandardOutput $daemonOut `
+            -RedirectStandardError $daemonErr `
+            -PassThru
+
+          $sampled = $false
+          $maxPrivateBytes = [int64]0
+          $observedModules = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+          Start-Sleep -Milliseconds 1000
+          for ($i = 0; $i -lt 8; $i++) {
+            if ($p.HasExited) { break }
+            try {
+              $proc = Get-Process -Id $p.Id -ErrorAction Stop
+              $sampled = $true
+              if ($proc.PrivateMemorySize64 -gt $maxPrivateBytes) {
+                $maxPrivateBytes = $proc.PrivateMemorySize64
+              }
+              foreach ($m in $proc.Modules) {
+                [void]$observedModules.Add($m.ModuleName)
+              }
+            } catch {
+              if ($p.HasExited) { break }
+            }
+            Start-Sleep -Milliseconds 350
+          }
+
+          $exitedCleanly = $p.WaitForExit(15000)
+          if (-not $exitedCleanly) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $p.WaitForExit(5000) | Out-Null
+          } elseif ($p.ExitCode -ne 0) {
+            if (Test-Path $daemonErr) { Get-Content $daemonErr | Write-Host }
+            throw "FATAL: Headless daemon exited with non-zero code $($p.ExitCode)."
+          }
+
+          if (-not $sampled) {
+            throw 'FATAL: Failed to sample headless daemon process before exit.'
+          }
+
+          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|av_libglesv2|d3d11' }
+          if ($forbidden) {
+            throw "FATAL: Forbidden UI/GPU module(s) loaded in headless daemon: $($forbidden -join ', ')"
+          }
+
+          $maxPrivateMb = [Math]::Round($maxPrivateBytes / 1MB, 2)
+          Write-Host "Release headless daemon peak PrivateMemorySize64: $maxPrivateMb MB (budget <= 40 MB)"
+          if ($maxPrivateBytes -gt 40MB) {
+            throw "FATAL: Headless daemon exceeded 40 MB memory budget ($maxPrivateMb MB)!"
+          }
+
+          $ui = Start-Process -FilePath $exe -ArgumentList '--ui', '--ci-smoke-test' -PassThru
+          if (-not $ui.WaitForExit(20000) -or $ui.ExitCode -ne 0) {
+            Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
+            throw "FATAL: --ui --ci-smoke-test failed (ExitCode=$($ui.ExitCode))."
+          }
+
+      - name: Detect configured Windows code-signing method
+        id: detect-signing
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          PFX_B64: ${{ secrets.WINDOWS_SIGNING_CERT_B64 }}
+        run: |
+          $hasAzure = -not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) `
+            -and -not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID) `
+            -and -not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET) `
+            -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ENDPOINT) `
+            -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ACCOUNT) `
+            -and -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_PROFILE)
+          $hasPfx = -not [string]::IsNullOrWhiteSpace($env:PFX_B64)
+
+          if ($hasAzure) {
+            "mode=azure" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "windows_signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host 'Detected Azure Trusted Signing configuration.'
+          } elseif ($hasPfx) {
+            "mode=pfx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "windows_signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host 'Detected PFX Windows signing certificate configuration.'
+          } else {
+            Write-Host '::notice::No Windows signing secrets configured (WINDOWS_SIGNING_CERT_B64 or Azure Trusted Signing); publishing unsigned OSS Windows binaries.'
+            "mode=none" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "windows_signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Optional Windows Code Signing (Azure Trusted Signing — Binary)
+        if: steps.detect-signing.outputs.mode == 'azure'
+        uses: azure/trusted-signing-action@v0.5.9
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ./dist/win-x64
+          files-folder-filter: WhatAmIPlaying.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Optional Windows Code Signing (PFX Certificate — Binary)
+        if: steps.detect-signing.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGNING_CERT_B64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'waip-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+          try {
+            $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'signtool.exe not found in Windows SDK.' }
+
+            & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:PFX_PASS ./dist/win-x64/WhatAmIPlaying.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item $pfxPath -Force }
+          }
+
+      - name: Package Velopack Installer (with automatic .delta) & Portable ZIP
+        shell: pwsh
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path ./releases/win | Out-Null
+
+          dotnet tool install -g vpk --version 1.2.161
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+
+          Write-Host "Checking for prior GitHub Release to generate Velopack .delta patches..."
+          $previousErrorAction = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & vpk download github --repoUrl "$env:REPO_URL" --token "$env:GH_TOKEN" -o ./releases/win
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::notice::No prior Velopack release found (or initial release); generating full package without .delta.'
+          }
+          $ErrorActionPreference = $previousErrorAction
+
+          & vpk pack `
+            -u WhatAmIPlaying `
+            -v "$env:VER" `
+            -p ./dist/win-x64 `
+            -e WhatAmIPlaying.exe `
+            --packTitle "WhatAmIPlaying" `
+            -o ./releases/win
+          if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
+
+          # Remove previously downloaded prior-version .nupkg files so only the new release assets are uploaded
+          Get-ChildItem -Path ./releases/win -Filter '*.nupkg' |
+            Where-Object { $_.Name -notlike "*$env:VER*" } |
+            Remove-Item -Force
+
+          # Package Portable ZIP containing portable.flag
+          $portableDir = './dist/win-x64-portable'
+          if (Test-Path $portableDir) { Remove-Item $portableDir -Recurse -Force }
+          Copy-Item -Path ./dist/win-x64 -Destination $portableDir -Recurse
+          Set-Content -Path (Join-Path $portableDir 'portable.flag') -Value 'WhatAmIPlaying Portable Mode Marker' -Encoding utf8
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "./releases/win/WhatAmIPlaying-v$env:VER-win-x64-portable.zip" -Force
+
+          Get-ChildItem ./releases/win | Format-Table Name, Length
+
+      - name: Optional Windows Code Signing (Azure Trusted Signing — Setup.exe)
+        if: steps.detect-signing.outputs.mode == 'azure'
+        uses: azure/trusted-signing-action@v0.5.9
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ./releases/win
+          files-folder-filter: '*-Setup.exe'
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Optional Windows Code Signing (PFX Certificate — Setup.exe)
+        if: steps.detect-signing.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGNING_CERT_B64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setupExe = Get-ChildItem -Path ./releases/win -Filter '*-Setup.exe' | Select-Object -First 1
+          if (-not $setupExe) { exit 0 }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'waip-codesign-setup.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+          try {
+            $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'signtool.exe not found in Windows SDK.' }
+
+            & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:PFX_PASS $setupExe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool on Setup.exe failed with exit code $LASTEXITCODE" }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item $pfxPath -Force }
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: ./releases/win/*
+          retention-days: 7
+
+  package-android:
+    name: Package Android (Signed/Fallback Single-ABI APKs + 16 KB Gate)
+    needs: test-gate
+    runs-on: ubuntu-latest
+    outputs:
+      android_signed: ${{ steps.android-keystore.outputs.android_signed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Java 17 (Android build-tools & R8)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install .NET 10 Android workload
+        run: dotnet workload install android
+
+      - name: Prepare Android release signing keystore (optional)
+        id: android-keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            echo "android_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; building debug-signed/unsigned release fallback APKs."
+            echo "android_signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish Android arm64-v8a Release APK (-r android-arm64)
+        shell: bash
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+          VERSION_CODE: ${{ needs.test-gate.outputs.version_code }}
+          ANDROID_SIGNED: ${{ steps.android-keystore.outputs.android_signed }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          if [ "${ANDROID_SIGNED}" = "true" ]; then
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-arm64 \
+              -p:ApplicationDisplayVersion="${VER}" \
+              -p:ApplicationVersion="${VERSION_CODE}" \
+              -p:AndroidKeyStore=true \
+              -p:AndroidSigningKeyStore="${RUNNER_TEMP}/release.keystore" \
+              -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
+              -p:AndroidSigningKeyPass="${ANDROID_KEY_PASS}" \
+              -p:AndroidSigningStorePass="${ANDROID_STORE_PASS}" \
+              -o ./dist/android-arm64
+          else
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-arm64 \
+              -p:ApplicationDisplayVersion="${VER}" \
+              -p:ApplicationVersion="${VERSION_CODE}" \
+              -o ./dist/android-arm64
+          fi
+
+      - name: Publish Android x86_64 Release APK (-r android-x64)
+        shell: bash
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+          VERSION_CODE: ${{ needs.test-gate.outputs.version_code }}
+          ANDROID_SIGNED: ${{ steps.android-keystore.outputs.android_signed }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          if [ "${ANDROID_SIGNED}" = "true" ]; then
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-x64 \
+              -p:ApplicationDisplayVersion="${VER}" \
+              -p:ApplicationVersion="${VERSION_CODE}" \
+              -p:AndroidKeyStore=true \
+              -p:AndroidSigningKeyStore="${RUNNER_TEMP}/release.keystore" \
+              -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
+              -p:AndroidSigningKeyPass="${ANDROID_KEY_PASS}" \
+              -p:AndroidSigningStorePass="${ANDROID_STORE_PASS}" \
+              -o ./dist/android-x64
+          else
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-x64 \
+              -p:ApplicationDisplayVersion="${VER}" \
+              -p:ApplicationVersion="${VERSION_CODE}" \
+              -o ./dist/android-x64
+          fi
+
+      - name: Verify <= 35 MB, 16 KB ELF LOAD alignment, zipalign & rename APKs
+        shell: bash
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p ./releases/android
+
+          ARM64_APK=$(find ./dist/android-arm64 -maxdepth 1 -type f -name '*-Signed.apk' | head -n 1 || true)
+          if [ -z "$ARM64_APK" ]; then
+            ARM64_APK=$(find ./dist/android-arm64 -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          fi
+          X64_APK=$(find ./dist/android-x64 -maxdepth 1 -type f -name '*-Signed.apk' | head -n 1 || true)
+          if [ -z "$X64_APK" ]; then
+            X64_APK=$(find ./dist/android-x64 -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          fi
+
+          if [ -z "$ARM64_APK" ]; then
+            echo "FATAL: Missing arm64-v8a APK in ./dist/android-arm64"
+            ls -la ./dist/android-arm64
+            exit 1
+          fi
+          if [ -z "$X64_APK" ]; then
+            echo "FATAL: Missing x86_64 APK in ./dist/android-x64"
+            ls -la ./dist/android-x64
+            exit 1
+          fi
+
+          # 1. Size gate (<= 35 MB)
+          SIZE_BYTES=$(stat -c%s "$ARM64_APK")
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          MAX_BYTES=$((35 * 1024 * 1024))
+          echo "arm64-v8a APK size: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
+          if [ "$SIZE_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "FAIL: arm64-v8a APK exceeds 35 MB budget (${SIZE_MB} MB > 35.00 MB)"
+            exit 1
+          fi
+
+          X64_BYTES=$(stat -c%s "$X64_APK")
+          X64_MB=$(awk "BEGIN { printf \"%.2f\", ${X64_BYTES} / 1048576 }")
+          echo "x86_64 APK size: ${X64_MB} MB (${X64_BYTES} bytes)"
+          if [ "$X64_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "FAIL: x86_64 APK exceeds 35 MB budget (${X64_MB} MB > 35.00 MB)"
+            exit 1
+          fi
+
+          # 2. 16 KB ELF LOAD alignment gate across EVERY lib/arm64-v8a/*.so
+          CHECK_DIR=$(mktemp -d)
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          unzip -q "$ARM64_APK" "lib/arm64-v8a/*.so" -d "$CHECK_DIR"
+
+          SO_COUNT=0
+          shopt -s nullglob
+          for so in "$CHECK_DIR"/lib/arm64-v8a/*.so; do
+            SO_COUNT=$((SO_COUNT + 1))
+            ALIGNS=$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+            if [ -z "$ALIGNS" ]; then
+              echo "FAIL: Unable to inspect LOAD segments for $(basename "$so")"
+              exit 1
+            fi
+            for align in $ALIGNS; do
+              if [ "$align" != "0x4000" ] && [ "$align" != "0x10000" ]; then
+                echo "FAIL: $(basename "$so") has non-16KB ELF LOAD alignment: $align"
+                readelf -lW "$so"
+                exit 1
+              fi
+            done
+          done
+
+          if [ "$SO_COUNT" -eq 0 ]; then
+            echo "FAIL: No lib/arm64-v8a/*.so entries found in APK"
+            exit 1
+          fi
+          echo "16 KB ELF alignment PASSED across ${SO_COUNT} native libraries."
+
+          # 3. zipalign -c -P 16 -v 4 gate
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -c -P 16 -v 4 "$ARM64_APK" >/dev/null
+            echo "zipalign -c -P 16 -v 4 PASSED for arm64-v8a."
+            "$ZIPALIGN" -c -P 16 -v 4 "$X64_APK" >/dev/null
+            echo "zipalign -c -P 16 -v 4 PASSED for x86_64."
+          else
+            echo "::notice::Android build-tools zipalign not found under $ANDROID_SDK_DIR; skipped zipalign check."
+          fi
+
+          # 4. Rename APKs cleanly for GitHub Releases / Obtainium / IzzyOnDroid
+          cp "$ARM64_APK" "./releases/android/WhatAmIPlaying-v${VER}-android-arm64-v8a.apk"
+          cp "$X64_APK" "./releases/android/WhatAmIPlaying-v${VER}-android-x86_64.apk"
+          ls -lh ./releases/android
+
+      - name: Cleanup keystore on failure
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: ./releases/android/*.apk
+          retention-days: 7
+
+  publish-github-release:
+    name: Attest & Publish GitHub Release
+    needs: [test-gate, package-windows, package-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows & Android release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: ./release-assets
+          merge-multiple: true
+
+      - name: Copy Obtainium manifest & compute SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp distribution/obtainium.json ./release-assets/obtainium.json
+          (
+            cd ./release-assets
+            LC_ALL=C sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS.txt"
+          )
+          mv "${RUNNER_TEMP}/SHA256SUMS.txt" ./release-assets/SHA256SUMS.txt
+          cat ./release-assets/SHA256SUMS.txt
+
+      - name: Generate Supply-Chain Build Provenance Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: './release-assets/*'
+
+      - name: Compose bilingual release notes
+        shell: bash
+        env:
+          VER: ${{ needs.test-gate.outputs.version }}
+          TAG: ${{ needs.test-gate.outputs.tag }}
+          WIN_SIGNED: ${{ needs.package-windows.outputs.windows_signed }}
+          AND_SIGNED: ${{ needs.package-android.outputs.android_signed }}
+        run: |
+          set -euo pipefail
+          BODY_FILE="${RUNNER_TEMP}/release-body.md"
+          cat <<EOF > "$BODY_FILE"
+          ## WhatAmIPlaying ${TAG}
+
+          EOF
+
+          if [ "${AND_SIGNED}" != "true" ] || [ "${WIN_SIGNED}" != "true" ]; then
+            cat <<'EOF' >> "$BODY_FILE"
+          > [!NOTE]
+          > **签名状态提示 / Signing Notice:**
+          EOF
+            if [ "${WIN_SIGNED}" != "true" ]; then
+              echo "> - Windows 安装包与便携版当前为未签名开源构建（如 Windows SmartScreen 提示，请核对下方 \`SHA256SUMS.txt\` 后放行）。" >> "$BODY_FILE"
+              echo "> - Windows binaries are currently unsigned OSS builds (verify \`SHA256SUMS.txt\` if Windows SmartScreen prompts)." >> "$BODY_FILE"
+            fi
+            if [ "${AND_SIGNED}" != "true" ]; then
+              echo "> - Android APK 当前使用默认调试/回退签名构建（未配置 \`ANDROID_KEYSTORE_BASE64\` Secret）；后续切换正式发布密钥时需卸载重装。" >> "$BODY_FILE"
+              echo "> - Android APKs were built with the fallback debug signature (\`ANDROID_KEYSTORE_BASE64\` not yet configured); switching to a release keystore later will require a clean reinstall." >> "$BODY_FILE"
+            fi
+            echo "" >> "$BODY_FILE"
+          fi
+
+          cat <<EOF >> "$BODY_FILE"
+          ### 快速安装 / Quick Install
+
+          - **Windows 安装版（推荐 / Velopack，免管理员、增量更新）**：下载并运行 \`WhatAmIPlaying-win-Setup.exe\`。
+          - **Windows 便携版（Portable）**：下载 \`WhatAmIPlaying-v${VER}-win-x64-portable.zip\` 解压即用（内置 \`portable.flag\`，数据保存在同目录）。
+          - **Android（推荐 Obtainium，自动绕过 Android 13–16 受限设置并支持自动更新）**：在 [Obtainium](https://obtainium.imranr.dev/) 中导入附件 \`obtainium.json\` 或仓库地址 \`https://github.com/WenHe233/WhatAmIPlaying\`。
+          - **Android 直接安装**：绝大多数手机下载 \`WhatAmIPlaying-v${VER}-android-arm64-v8a.apk\`（模拟器/x86_64 设备下载 \`WhatAmIPlaying-v${VER}-android-x86_64.apk\`）。
+          - **完整性校验 / Checksums**：请使用 \`SHA256SUMS.txt\` 及 GitHub Artifact Attestations 校验下载文件。
+
+          ---
+          EOF
+
+      - name: Create & Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.test-gate.outputs.tag }}
+          name: WhatAmIPlaying ${{ needs.test-gate.outputs.tag }}
+          prerelease: ${{ needs.test-gate.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          body_path: ${{ runner.temp }}/release-body.md
+          files: ./release-assets/*

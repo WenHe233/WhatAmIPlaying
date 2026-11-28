@@ -1,0 +1,260 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-all:
+    name: Unit & VirtualSteamCm Tests (.NET 10)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run full test suite (Release)
+        run: |
+          dotnet test tests/WhatAmIPlaying.Tests/WhatAmIPlaying.Tests.csproj \
+            -c Release \
+            --logger "trx;LogFileName=test-results.trx" \
+            --results-directory ./TestResults
+
+      - name: Upload .trx test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-trx
+          path: ./TestResults/*.trx
+          retention-days: 14
+
+  build-windows:
+    name: Windows NativeAOT Publish & Smoke Gate (win-x64)
+    needs: test-all
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Publish Windows NativeAOT (win-x64, zero warnings)
+        shell: pwsh
+        run: |
+          dotnet publish src/WhatAmIPlaying.Windows/WhatAmIPlaying.Windows.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            /p:PublishAot=true `
+            /p:TreatWarningsAsErrors=true `
+            -o ./dist/win-x64
+
+      - name: Smoke Test Headless Daemon (No Skia/D3D, <= 40 MB) & --ui under /DEPENDENTLOADFLAG:0x800
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Resolve-Path './dist/win-x64/WhatAmIPlaying.exe'
+          Write-Host "Inspecting NativeAOT binary: $exe"
+
+          # 1. Headless daemon smoke test: verify Skia/ANGLE/D3D11 are NEVER loaded and PrivateMemorySize64 <= 40 MB
+          $daemonOut = Join-Path $env:RUNNER_TEMP 'waip-daemon-stdout.log'
+          $daemonErr = Join-Path $env:RUNNER_TEMP 'waip-daemon-stderr.log'
+          $p = Start-Process -FilePath $exe `
+            -ArgumentList '--minimized', '--ci-smoke-test' `
+            -RedirectStandardOutput $daemonOut `
+            -RedirectStandardError $daemonErr `
+            -PassThru
+
+          $sampled = $false
+          $maxPrivateBytes = [int64]0
+          $observedModules = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+          Start-Sleep -Milliseconds 1000
+          for ($i = 0; $i -lt 8; $i++) {
+            if ($p.HasExited) { break }
+            try {
+              $proc = Get-Process -Id $p.Id -ErrorAction Stop
+              $sampled = $true
+              if ($proc.PrivateMemorySize64 -gt $maxPrivateBytes) {
+                $maxPrivateBytes = $proc.PrivateMemorySize64
+              }
+              foreach ($m in $proc.Modules) {
+                [void]$observedModules.Add($m.ModuleName)
+              }
+            } catch {
+              if ($p.HasExited) { break }
+            }
+            Start-Sleep -Milliseconds 350
+          }
+
+          $exitedCleanly = $p.WaitForExit(15000)
+          if (-not $exitedCleanly) {
+            Write-Warning 'Headless daemon smoke process remained alive after 15s; stopping cleanly.'
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $p.WaitForExit(5000) | Out-Null
+          } elseif ($p.ExitCode -ne 0) {
+            if (Test-Path $daemonErr) { Get-Content $daemonErr | Write-Host }
+            throw "FATAL: Headless daemon exited with non-zero code $($p.ExitCode)."
+          }
+
+          if (-not $sampled) {
+            if (Test-Path $daemonErr) { Get-Content $daemonErr | Write-Host }
+            throw 'FATAL: Headless daemon exited before module & memory sampling succeeded.'
+          }
+
+          $forbidden = $observedModules | Where-Object { $_ -imatch 'libSkiaSharp|av_libglesv2|d3d11' }
+          if ($forbidden) {
+            throw "FATAL: Forbidden UI/GPU module(s) loaded in headless daemon: $($forbidden -join ', ')"
+          }
+
+          $maxPrivateMb = [Math]::Round($maxPrivateBytes / 1MB, 2)
+          Write-Host "Headless daemon peak PrivateMemorySize64: $maxPrivateMb MB (budget <= 40 MB)"
+          Write-Host "Headless daemon sampled module count: $($observedModules.Count) (zero Skia/ANGLE/D3D11)"
+          if ($maxPrivateBytes -gt 40MB) {
+            throw "FATAL: Headless daemon PrivateMemorySize64 ($maxPrivateMb MB) exceeded 40 MB budget!"
+          }
+
+          # 2. UI subprocess smoke test: verify --ui initializes cleanly under /DEPENDENTLOADFLAG:0x800
+          $uiOut = Join-Path $env:RUNNER_TEMP 'waip-ui-stdout.log'
+          $uiErr = Join-Path $env:RUNNER_TEMP 'waip-ui-stderr.log'
+          $ui = Start-Process -FilePath $exe `
+            -ArgumentList '--ui', '--ci-smoke-test' `
+            -RedirectStandardOutput $uiOut `
+            -RedirectStandardError $uiErr `
+            -PassThru
+
+          $uiExited = $ui.WaitForExit(20000)
+          if (-not $uiExited) {
+            Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
+            throw 'FATAL: --ui --ci-smoke-test timed out after 20s.'
+          }
+          if ($ui.ExitCode -ne 0) {
+            if (Test-Path $uiOut) { Get-Content $uiOut | Write-Host }
+            if (Test-Path $uiErr) { Get-Content $uiErr | Write-Host }
+            throw "FATAL: --ui --ci-smoke-test failed with exit code $($ui.ExitCode)."
+          }
+
+          Write-Host 'Windows headless daemon + --ui smoke gate PASSED.'
+
+      - name: Upload Windows x64 preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-preview
+          path: ./dist/win-x64
+          retention-days: 7
+
+  build-android:
+    name: Android Release APK & 16 KB ELF Gate
+    needs: test-all
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Java 17 (Android build-tools & R8)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install .NET 10 Android workload
+        run: dotnet workload install android
+
+      - name: Publish Android Release APK (single-ABI arm64-v8a)
+        run: |
+          dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+            -c Release \
+            -f net10.0-android \
+            -r android-arm64 \
+            -o ./dist/android-arm64
+
+      - name: Verify arm64-v8a APK <= 35 MB, 16 KB ELF LOAD alignment & zipalign
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK=$(find ./dist/android-arm64 -maxdepth 1 -type f -name '*-Signed.apk' | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            APK=$(find ./dist/android-arm64 -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          fi
+          if [ -z "$APK" ]; then
+            echo "FATAL: No arm64-v8a APK found in ./dist/android-arm64"
+            ls -la ./dist/android-arm64
+            exit 1
+          fi
+
+          SIZE_BYTES=$(stat -c%s "$APK")
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          MAX_BYTES=$((35 * 1024 * 1024))
+          echo "arm64-v8a APK: $APK (${SIZE_MB} MB / ${SIZE_BYTES} bytes)"
+          if [ "$SIZE_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "FAIL: arm64-v8a APK exceeds 35 MB budget (${SIZE_MB} MB > 35.00 MB)"
+            exit 1
+          fi
+
+          CHECK_DIR=$(mktemp -d)
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          unzip -q "$APK" "lib/arm64-v8a/*.so" -d "$CHECK_DIR"
+
+          SO_COUNT=0
+          shopt -s nullglob
+          for so in "$CHECK_DIR"/lib/arm64-v8a/*.so; do
+            SO_COUNT=$((SO_COUNT + 1))
+            ALIGNS=$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+            if [ -z "$ALIGNS" ]; then
+              echo "FAIL: Could not read LOAD segments from $(basename "$so")"
+              exit 1
+            fi
+            for align in $ALIGNS; do
+              if [ "$align" != "0x4000" ] && [ "$align" != "0x10000" ]; then
+                echo "FAIL: $(basename "$so") has non-16KB ELF LOAD alignment: $align"
+                readelf -lW "$so"
+                exit 1
+              fi
+            done
+          done
+
+          if [ "$SO_COUNT" -eq 0 ]; then
+            echo "FAIL: No lib/arm64-v8a/*.so libraries found inside $APK"
+            exit 1
+          fi
+          echo "16 KB ELF LOAD alignment PASSED across all ${SO_COUNT} native libraries."
+
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIPALIGN" ]; then
+            echo "Running zipalign 16 KB check with: $ZIPALIGN"
+            "$ZIPALIGN" -c -P 16 -v 4 "$APK" >/dev/null
+            echo "zipalign -c -P 16 -v 4 PASSED."
+          else
+            echo "::notice::Android build-tools zipalign not found under $ANDROID_SDK_DIR; skipped zipalign check."
+          fi
+
+      - name: Upload Android arm64-v8a APK preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-apk-preview
+          path: ./dist/android-arm64/*.apk
+          retention-days: 7
