@@ -1,0 +1,170 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             x:Class="WhatAmIPlaying.UI.Views.MusicSyncView"
+             x:DataType="vm:MusicSyncViewModel">
+    <ScrollViewer Padding="20,18">
+        <StackPanel MaxWidth="920" Spacing="16">
+
+            <!-- Header -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Loc[Music.Title]}" Classes="WaipPageTitle" />
+                    <TextBlock Text="{Binding Loc[Music.Subtitle]}" Classes="WaipCaption" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Classes="Primary"
+                        VerticalAlignment="Center"
+                        Content="{Binding Loc[Common.Save]}"
+                        Command="{Binding SaveCommand}" />
+            </Grid>
+
+            <!-- Master Toggle (OFF by default) -->
+            <Border Classes="WaipCard">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="{Binding Loc[Music.MasterToggle]}" Classes="WaipSectionTitle" />
+                        <TextBlock Text="{Binding Loc[Music.MasterToggleDesc]}" Classes="WaipCaption" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1"
+                                  VerticalAlignment="Center"
+                                  IsChecked="{Binding MediaSyncEnabled, Mode=TwoWay}" />
+                </Grid>
+            </Border>
+
+            <!-- Display Mode & Templates -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="14">
+                    <u:Form LabelPosition="Top">
+                        <u:EnumSelector u:FormItem.Label="{Binding Loc[Music.DisplayMode]}"
+                                        EnumType="{x:Type domain:MusicDisplayMode}"
+                                        Value="{Binding MusicDisplayMode, Mode=TwoWay}" />
+
+                        <TextBox u:FormItem.Label="{Binding Loc[Music.LiveTemplate]}"
+                                 Text="{Binding MusicTemplate, Mode=TwoWay}" />
+
+                        <TextBox u:FormItem.Label="{Binding Loc[Music.StaticTemplate]}"
+                                 Text="{Binding MusicStaticTemplate, Mode=TwoWay}" />
+                    </u:Form>
+
+                    <Border Classes="WaipSteamPreview">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="{Binding Loc[Music.PreviewLabel]}" FontSize="11" Foreground="#8F98A0" />
+                            <TextBlock Text="{Binding FormattedPreview}"
+                                       Foreground="#C7D5E0"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding PreviewUtf8Bytes, StringFormat='UTF-8: {0} / 128 B'}"
+                                       FontSize="11"
+                                       Foreground="#8F98A0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Timings -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Music.TimingsSection]}" Classes="WaipSectionTitle" />
+                    <u:Form LabelPosition="Left" LabelWidth="220">
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Music.TrackDebounce]}"
+                                            Minimum="4"
+                                            Maximum="20"
+                                            Value="{Binding MediaTrackDebounceSeconds, Mode=TwoWay}" />
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Music.PauseGrace]}"
+                                            Minimum="15"
+                                            Maximum="180"
+                                            Value="{Binding MediaPauseGraceSeconds, Mode=TwoWay}" />
+                    </u:Form>
+                </StackPanel>
+            </Border>
+
+            <!-- Allowlist -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="{Binding Loc[Music.AllowlistSection]}" Classes="WaipSectionTitle" />
+                    <TextBlock Text="{Binding Loc[Music.AllowlistHint]}" Classes="WaipCaption" />
+                    <u:TagInput Tags="{Binding AllowedMediaSources}"
+                                Watermark="spotify.exe / com.netease.cloudmusic"
+                                AllowDuplicates="False" />
+                    <Expander Header="{Binding Loc[Music.AllowlistSection]}">
+                        <ItemsControl ItemsSource="{Binding CuratedPlayersSample}" Margin="0,6,0,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <Border Classes="WaipTag">
+                                        <TextBlock Text="{Binding}" Classes="WaipMono" FontSize="11" />
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <!-- Windows Fallback Adapters -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsWindows}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Music.WinFallbackSection]}" Classes="WaipSectionTitle" />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding Loc[Music.WinNetEase]}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableNetEaseFallback, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding Loc[Music.WinFoobar]}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableFoobar2000Fallback, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding Loc[Music.WinLxMusic]}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableLxMusicFallback, Mode=TwoWay}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Android Notification Access Disclosure & Opt-in Screen-Off Music Continuity -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsAndroid}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Music.AndroidSection]}" Classes="WaipSectionTitle" />
+
+                    <u:Banner Type="Information"
+                              Header="{Binding Loc[Music.AndroidNotifDisclosureTitle]}"
+                              Content="{Binding Loc[Music.AndroidNotifDisclosureBody]}"
+                              CanClose="False" />
+
+                    <Button HorizontalAlignment="Left"
+                            Content="{Binding Loc[Onboarding.Step3.GrantNow]}"
+                            Command="{Binding RequestAndroidNotificationAccessCommand}" />
+
+                    <u:Divider />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding Loc[Music.ScreenOffContinuity]}"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                        <ToggleSwitch Grid.Column="1"
+                                      IsChecked="{Binding ScreenOffMusicContinuity, Mode=TwoWay}" />
+                    </Grid>
+
+                    <u:Banner Type="Warning"
+                              Header="{Binding Loc[Music.ScreenOffWarningTitle]}"
+                              Content="{Binding Loc[Music.ScreenOffWarningBody]}"
+                              CanClose="False" />
+
+                    <Button HorizontalAlignment="Left"
+                            Content="{Binding Loc[Music.RequestBatteryExempt]}"
+                            Command="{Binding RequestAndroidBatteryExemptionCommand}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

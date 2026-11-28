@@ -1,0 +1,248 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
+             x:Class="WhatAmIPlaying.UI.Views.SettingsDiagnosticsView"
+             x:DataType="vm:SettingsDiagnosticsViewModel">
+    <ScrollViewer Padding="20,18">
+        <StackPanel MaxWidth="920" Spacing="16">
+
+            <!-- Header -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Loc[Settings.Title]}" Classes="WaipPageTitle" />
+                    <TextBlock Text="{Binding Loc[Settings.Subtitle]}" Classes="WaipCaption" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Classes="Primary"
+                        VerticalAlignment="Center"
+                        Content="{Binding Loc[Common.Save]}"
+                        Command="{Binding SaveSettingsCommand}" />
+            </Grid>
+
+            <!-- Language & Appearance -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Settings.LanguageSection]}" Classes="WaipSectionTitle" />
+                    <u:Form LabelPosition="Left" LabelWidth="220">
+                        <ComboBox u:FormItem.Label="{Binding Loc[Settings.UiLanguage]}"
+                                  ItemsSource="{Binding UiLanguageOptions}"
+                                  SelectedItem="{Binding UiLanguage, Mode=TwoWay}"
+                                  MinWidth="180" />
+                        <ComboBox u:FormItem.Label="{Binding Loc[Settings.BroadcastLanguage]}"
+                                  ItemsSource="{Binding BroadcastLanguageOptions}"
+                                  SelectedItem="{Binding BroadcastLanguage, Mode=TwoWay}"
+                                  MinWidth="180" />
+                        <ComboBox u:FormItem.Label="{Binding Loc[Settings.ThemeVariant]}"
+                                  ItemsSource="{Binding ThemeOptions}"
+                                  SelectedItem="{Binding SelectedTheme, Mode=TwoWay}"
+                                  MinWidth="180" />
+                    </u:Form>
+                </StackPanel>
+            </Border>
+
+            <!-- Persona Online Policy -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Settings.PersonaSection]}" Classes="WaipSectionTitle" />
+                    <u:Banner Type="Information"
+                              Header="{Binding Loc[Settings.PersonaBannerTitle]}"
+                              Content="{Binding Loc[Settings.PersonaBannerBody]}"
+                              CanClose="False" />
+                    <u:Form LabelPosition="Top">
+                        <u:EnumSelector u:FormItem.Label="{Binding Loc[Settings.PersonaSection]}"
+                                        EnumType="{x:Type domain:PersonaOnlineMode}"
+                                        Value="{Binding PersonaOnlineMode, Mode=TwoWay}" />
+                    </u:Form>
+                </StackPanel>
+            </Border>
+
+            <!-- Debounce & AFK Settings -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Settings.TimingsSection]}" Classes="WaipSectionTitle" />
+                    <u:Form LabelPosition="Left" LabelWidth="240">
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.EntryDebounce]}"
+                                            Minimum="5"
+                                            Maximum="60"
+                                            Value="{Binding EntryDebounceSeconds, Mode=TwoWay}" />
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.ExitGrace]}"
+                                            Minimum="2"
+                                            Maximum="15"
+                                            Value="{Binding ExitGraceSeconds, Mode=TwoWay}" />
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.WinAfk]}"
+                                            Minimum="2"
+                                            Maximum="60"
+                                            Value="{Binding WindowsAfkMinutes, Mode=TwoWay}" />
+                        <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.WinFullscreenAfk]}"
+                                            Minimum="5"
+                                            Maximum="120"
+                                            Value="{Binding WindowsFullscreenAfkMinutes, Mode=TwoWay}" />
+                    </u:Form>
+                </StackPanel>
+            </Border>
+
+            <!-- Windows Specific Settings -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsWindows}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Settings.WindowsSection]}" Classes="WaipSectionTitle" />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding Loc[Settings.WinAutoStart]}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoStartEnabled, Mode=TwoWay}" />
+                    </Grid>
+
+                    <u:Banner IsVisible="{Binding HasWindowsTaskManagerNote}"
+                              Type="Warning"
+                              Header="{Binding WindowsTaskManagerNote}"
+                              CanClose="False" />
+
+                    <u:Divider />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{Binding Loc[Settings.WinHidToggle]}" FontWeight="Medium" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding Loc[Settings.WinHidDesc]}" Classes="WaipCaption" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1"
+                                      VerticalAlignment="Center"
+                                      IsChecked="{Binding EnableRawInputHid, Mode=TwoWay}" />
+                    </Grid>
+
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="8">
+                        <Button Content="{Binding Loc[Settings.CheckUpdates]}"
+                                Command="{Binding CheckWindowsUpdatesCommand}" />
+                        <TextBlock IsVisible="{Binding UpdateCheckStatus, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                                   Text="{Binding UpdateCheckStatus}"
+                                   Classes="WaipCaption"
+                                   VerticalAlignment="Center" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Android OEM Keep-Alive Health Check Expanders -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsAndroid}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding Loc[Settings.AndroidOemSection]}" Classes="WaipSectionTitle" />
+                        <TextBlock Text="{Binding Loc[Settings.AndroidOemSubtitle]}" Classes="WaipCaption" />
+                    </StackPanel>
+
+                    <u:Banner IsVisible="{Binding IsHarmonyOsNextDetected}"
+                              Type="Error"
+                              Header="{Binding Loc[Settings.Oem.HarmonyOS]}"
+                              Content="{Binding Loc[Settings.Oem.HarmonyOS.Steps]}"
+                              CanClose="False" />
+
+                    <u:Descriptions LabelPosition="Left" LabelWidth="160">
+                        <u:DescriptionsItem Label="Device" Content="{Binding AndroidDeviceSummary}" />
+                        <u:DescriptionsItem Label="Usage Access" Content="{Binding AndroidUsageStatus}" />
+                        <u:DescriptionsItem Label="Battery Unrestricted" Content="{Binding AndroidBatteryStatus}" />
+                        <u:DescriptionsItem Label="Hibernation Exempt" Content="{Binding AndroidHibernationStatus}" />
+                    </u:Descriptions>
+
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="8">
+                        <Button Content="{Binding Loc[Music.RequestBatteryExempt]}"
+                                Command="{Binding RequestAndroidBatteryExemptionCommand}" />
+                        <Button Content="{Binding Loc[Onboarding.Step3.OpenAppDetails]}"
+                                Command="{Binding OpenAndroidAppDetailsCommand}" />
+                    </WrapPanel>
+
+                    <Expander Header="{Binding Loc[Settings.Oem.HyperOS]}">
+                        <TextBlock Text="{Binding Loc[Settings.Oem.HyperOS.Steps]}" TextWrapping="Wrap" Margin="4,8" />
+                    </Expander>
+                    <Expander Header="{Binding Loc[Settings.Oem.ColorOS]}">
+                        <TextBlock Text="{Binding Loc[Settings.Oem.ColorOS.Steps]}" TextWrapping="Wrap" Margin="4,8" />
+                    </Expander>
+                    <Expander Header="{Binding Loc[Settings.Oem.OriginOS]}">
+                        <TextBlock Text="{Binding Loc[Settings.Oem.OriginOS.Steps]}" TextWrapping="Wrap" Margin="4,8" />
+                    </Expander>
+                    <Expander Header="{Binding Loc[Settings.Oem.HarmonyOS]}">
+                        <TextBlock Text="{Binding Loc[Settings.Oem.HarmonyOS.Steps]}" TextWrapping="Wrap" Margin="4,8" />
+                    </Expander>
+                    <Expander Header="{Binding Loc[Settings.Oem.OneUI]}">
+                        <TextBlock Text="{Binding Loc[Settings.Oem.OneUI.Steps]}" TextWrapping="Wrap" Margin="4,8" />
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <!-- Diagnostic Ring Buffer Viewer & Sanitized Report Export -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{Binding Loc[Settings.DiagnosticsSection]}"
+                                   Classes="WaipSectionTitle"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Content="{Binding Loc[Common.Refresh]}"
+                                Command="{Binding ReloadDiagnosticsCommand}" />
+                        <Button Grid.Column="2"
+                                Classes="Primary"
+                                Content="{Binding Loc[Settings.CopyReport]}"
+                                Command="{Binding CopySanitizedIssueReportCommand}" />
+                    </Grid>
+
+                    <CheckBox Content="Warn / Error only"
+                              IsChecked="{Binding ShowOnlyWarningsAndErrors, Mode=TwoWay}" />
+
+                    <Border Classes="WaipSubtleCard" MaxHeight="300">
+                        <ScrollViewer>
+                            <ItemsControl ItemsSource="{Binding FilteredDiagnostics}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:DiagnosticItemDisplay">
+                                        <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" Margin="0,3">
+                                            <TextBlock Text="{Binding TimeText}" Classes="WaipMono WaipCaption" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding HeaderText}"
+                                                       Classes="WaipMono"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{Binding Level, Converter={x:Static conv:WaipConverters.DiagnosticLevelToBrush}}" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding Message}"
+                                                       Classes="WaipMono"
+                                                       TextWrapping="Wrap" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Account & Daemon Control -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Loc[Settings.AccountSection]}" Classes="WaipSectionTitle" />
+
+                    <u:Descriptions LabelPosition="Left" LabelWidth="150">
+                        <u:DescriptionsItem Label="{Binding Loc[Dashboard.SignedInAccount]}" Content="{Binding SignedInAccountSummary}" />
+                        <u:DescriptionsItem Label="Version" Content="{Binding AppVersion}" />
+                    </u:Descriptions>
+
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
+                        <Button Content="{Binding Loc[Settings.RerunOnboarding]}"
+                                Command="{Binding RerunOnboardingCommand}" />
+
+                        <u:PopConfirm PopupHeader="{Binding Loc[Settings.SignOutConfirmHeader]}"
+                                      PopupContent="{Binding Loc[Settings.SignOutConfirmBody]}"
+                                      ConfirmCommand="{Binding SignOutCommand}">
+                            <Button Classes="Danger"
+                                    Content="{Binding Loc[Settings.SignOut]}" />
+                        </u:PopConfirm>
+
+                        <u:PopConfirm IsVisible="{Binding IsWindows}"
+                                      PopupHeader="{Binding Loc[Settings.ShutdownConfirmHeader]}"
+                                      PopupContent="{Binding Loc[Settings.ShutdownConfirmBody]}"
+                                      ConfirmCommand="{Binding ShutdownDaemonCommand}">
+                            <Button Classes="Warning"
+                                    Content="{Binding Loc[Settings.ShutdownDaemon]}" />
+                        </u:PopConfirm>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

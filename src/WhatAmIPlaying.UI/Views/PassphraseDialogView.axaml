@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
+             x:Class="WhatAmIPlaying.UI.Views.PassphraseDialogView"
+             x:DataType="vm:PassphraseDialogViewModel"
+             MaxWidth="440"
+             Padding="16">
+    <StackPanel Spacing="14">
+        <TextBlock Text="{Binding Loc[Sync.E2eDialogHint]}" Classes="WaipCaption" />
+
+        <u:Banner IsVisible="{Binding ErrorText, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                  Type="Error"
+                  Header="{Binding ErrorText}"
+                  CanClose="False" />
+
+        <u:Form LabelPosition="Top">
+            <TextBox u:FormItem.Label="{Binding Loc[Sync.E2ePassphraseLabel]}"
+                     Classes="RevealPassword"
+                     PasswordChar="•"
+                     Text="{Binding Passphrase, Mode=TwoWay}" />
+            <TextBox u:FormItem.Label="{Binding Loc[Sync.E2eConfirmLabel]}"
+                     Classes="RevealPassword"
+                     PasswordChar="•"
+                     Text="{Binding ConfirmPassphrase, Mode=TwoWay}" />
+        </u:Form>
+
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+            <Button Grid.Column="1"
+                    Content="{Binding Loc[Common.Cancel]}"
+                    Command="{Binding CancelCommand}" />
+            <Button Grid.Column="2"
+                    Classes="Primary"
+                    Content="{Binding Loc[Common.Confirm]}"
+                    Command="{Binding ConfirmCommand}" />
+        </Grid>
+    </StackPanel>
+</UserControl>
