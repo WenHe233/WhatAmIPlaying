@@ -11,7 +11,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 /// </summary>
 public sealed class LocalizationService : ObservableObject
 {
-    public static LocalizationService Current { get; } = new();
+    private static readonly Lazy<LocalizationService> s_current = new(static () => new LocalizationService());
+
+    public static LocalizationService Current => s_current.Value;
 
     private string _currentLanguage = "zh-CN";
     private FrozenDictionary<string, string> _activeTable;

@@ -3,12 +3,12 @@ namespace WhatAmIPlaying.UI;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
-using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
+using WhatAmIPlaying.UI.Styles;
 using WhatAmIPlaying.UI.ViewModels;
 using WhatAmIPlaying.UI.Views;
 
@@ -41,10 +41,7 @@ public partial class WaipAvaloniaApp : Application
 
         if (host.PlatformKind == PlatformKind.Android)
         {
-            shellView.Styles.Add(new StyleInclude(new Uri("avares://WhatAmIPlaying.UI/"))
-            {
-                Source = new Uri("avares://WhatAmIPlaying.UI/Styles/AndroidTouchOverrides.axaml")
-            });
+            shellView.Styles.Add(AndroidTouchOverrides.Create());
         }
 
         return shellView;
