@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <AssemblyName>WhatAmIPlaying.Android</AssemblyName>
+    <RootNamespace>WhatAmIPlaying.Android</RootNamespace>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <ApplicationId>io.github.wenhe233.whatamiplaying</ApplicationId>
+    <ApplicationTitle>WhatAmIPlaying</ApplicationTitle>
+    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <!-- Required by Avalonia.Android, SkiaSharp 3.119.4 & HarfBuzzSharp 8.3.1.1 (XA1034) -->
+    <AndroidUseDesignerAssembly>true</AndroidUseDesignerAssembly>
+    <!-- Do NOT enable InvariantGlobalization: Semi.Avalonia / Ursa require zh-CN & en-US CultureInfo -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">android-arm64;android-x64</RuntimeIdentifiers>
+    <AndroidCreatePackagePerAbi>true</AndroidCreatePackagePerAbi>
+    <UseMonoRuntime>true</UseMonoRuntime>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <AndroidEnableProfiledAot>true</AndroidEnableProfiledAot>
+    <AndroidLinkTool>r8</AndroidLinkTool>
+    <AndroidEnableCodeShrinking>true</AndroidEnableCodeShrinking>
+    <AndroidStripNativeLibraries>true</AndroidStripNativeLibraries>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WhatAmIPlaying.Core\WhatAmIPlaying.Core.csproj" />
+    <ProjectReference Include="..\WhatAmIPlaying.Steam\WhatAmIPlaying.Steam.csproj" />
+    <ProjectReference Include="..\WhatAmIPlaying.Sync\WhatAmIPlaying.Sync.csproj" />
+    <ProjectReference Include="..\WhatAmIPlaying.UI\WhatAmIPlaying.UI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Android" />
+    <PackageReference Include="Xamarin.AndroidX.Core" />
+    <!-- [P0-4] Mandatory SkiaSharp 3.119.4 + HarfBuzzSharp 8.3.1.1 native assets for Android 15/16 16 KB ELF page alignment -->
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" />
+    <PackageReference Include="HarfBuzzSharp" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Android" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- [P0-6] Targeted R8/ProGuard rules & mandatory IL Trimmer roots for Avalonia + Semi + Ursa -->
+    <AndroidProguardConfiguration Include="proguard.cfg" />
+    <TrimmerRootAssembly Include="Avalonia.Base" RootMode="All" />
+    <TrimmerRootAssembly Include="Avalonia.Controls" RootMode="All" />
+    <TrimmerRootAssembly Include="Avalonia.Markup.Xaml" RootMode="All" />
+    <TrimmerRootAssembly Include="Avalonia.Android" RootMode="All" />
+    <TrimmerRootAssembly Include="SkiaSharp" RootMode="All" />
+    <TrimmerRootAssembly Include="WhatAmIPlaying.UI" RootMode="All" />
+    <TrimmerRootAssembly Include="Semi.Avalonia" RootMode="All" />
+    <TrimmerRootAssembly Include="Irihi.Avalonia.Shared" RootMode="All" />
+    <!-- NuGet packages Irihi.Ursa & Irihi.Ursa.Themes.Semi ship assembly names Ursa & Ursa.Themes.Semi -->
+    <TrimmerRootAssembly Include="Ursa" RootMode="All" />
+    <TrimmerRootAssembly Include="Ursa.Themes.Semi" RootMode="All" />
+  </ItemGroup>
+</Project>
