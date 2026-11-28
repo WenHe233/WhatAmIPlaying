@@ -1,0 +1,1107 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+using SteamKit2;
+using SteamKit2.Authentication;
+using SteamKit2.Internal;
+using WhatAmIPlaying.Core.Domain;
+using WhatAmIPlaying.Core.Ports;
+using WhatAmIPlaying.Core.Sanitization;
+
+namespace WhatAmIPlaying.Steam;
+
+/// <summary>
+/// NativeAOT-compatible <see cref="ISteamPresencePort"/> adapter isolating SteamKit2 v4.0 behind pure domain events.
+/// Uses compile-time <see cref="SteamKitProtobuf.Model"/> on every <see cref="ClientMsgProtobuf{T}"/>,
+/// WebSocket-first CM transport, deterministic <see cref="WaipMachineInfoProvider"/>, and zero reflection.
+/// </summary>
+internal sealed class SteamKit2Adapter : ISteamPresencePort
+{
+    private static readonly TimeSpan AuthConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan QrExpiryTimeout = TimeSpan.FromSeconds(180);
+    private static readonly TimeSpan QrRotationHintInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CredentialAuthTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan FallbackRefreshTokenLifetime = TimeSpan.FromDays(180);
+
+    static SteamKit2Adapter()
+    {
+#if !DEBUG
+        SteamKit2.DebugLog.Enabled = false;
+#endif
+    }
+
+    private readonly TimeProvider _time;
+    private readonly DiagnosticRingBuffer? _diagnostics;
+    private readonly SemaphoreSlim _sessionLock = new(1, 1);
+    private readonly Channel<SteamSessionEvent> _eventChannel = Channel.CreateUnbounded<SteamSessionEvent>(
+        new UnboundedChannelOptions
+        {
+            SingleReader = false,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false
+        });
+
+    private SessionRuntime? _activeSession;
+    private bool _disposed;
+
+    public SteamKit2Adapter(TimeProvider timeProvider, DiagnosticRingBuffer? diagnostics = null)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _time = timeProvider;
+        _diagnostics = diagnostics;
+    }
+
+    public IAsyncEnumerable<SteamSessionEvent> Events => _eventChannel.Reader.ReadAllAsync();
+
+    public async IAsyncEnumerable<AuthProgress> BeginQrAuthAsync(
+        string deviceFriendlyName,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        yield return new AuthProgress.Connecting();
+
+        var progressChannel = Channel.CreateUnbounded<AuthProgress>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false
+        });
+
+        using var authClientHost = CreateEphemeralAuthClient();
+        Task? pollTask = null;
+        CancellationTokenSource? expiryCts = null;
+        CancellationTokenSource? linkedPollCts = null;
+        ITimer? expiryTimer = null;
+
+        try
+        {
+            bool connected = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
+            if (!connected)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_CONNECT_FAILED",
+                    "Failed to connect to Steam CM for QR authentication.");
+                yield return new AuthProgress.Failed("STEAM_CONNECT_FAILED", IsExpiredOrCancelled: false);
+                yield break;
+            }
+
+            QrAuthSession? qrSession = null;
+            AuthProgress.Failed? startFailure = null;
+            try
+            {
+                qrSession = await authClientHost.Client.Authentication.BeginAuthSessionViaQRAsync(
+                    new AuthSessionDetails
+                    {
+                        DeviceFriendlyName = NormalizeFriendlyName(deviceFriendlyName),
+                        IsPersistentSession = true,
+                        PlatformType = EAuthTokenPlatformType.k_EAuthTokenPlatformType_SteamClient
+                    }).WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (AuthenticationException authEx)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_BEGIN_REJECTED",
+                    $"Steam rejected QR auth session start (EResult={(int)authEx.Result}).");
+                startFailure = MapAuthenticationFailure(authEx.Result, isQr: true);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_BEGIN_ERROR",
+                    $"QR auth session start failed: {ex.GetType().Name}.");
+                startFailure = new AuthProgress.Failed("QR_AUTH_START_FAILED", IsExpiredOrCancelled: false);
+            }
+
+            if (startFailure is not null || qrSession is null)
+            {
+                yield return startFailure ?? new AuthProgress.Failed("QR_AUTH_START_FAILED", IsExpiredOrCancelled: false);
+                yield break;
+            }
+
+            qrSession.ChallengeURLChanged = () =>
+            {
+                string? rotatedUrl = qrSession.ChallengeURL;
+                if (!string.IsNullOrEmpty(rotatedUrl))
+                {
+                    progressChannel.Writer.TryWrite(
+                        new AuthProgress.QrCodeReady(rotatedUrl, _time.GetUtcNow() + QrRotationHintInterval));
+                }
+            };
+
+            if (!string.IsNullOrEmpty(qrSession.ChallengeURL))
+            {
+                progressChannel.Writer.TryWrite(
+                    new AuthProgress.QrCodeReady(qrSession.ChallengeURL, _time.GetUtcNow() + QrRotationHintInterval));
+            }
+
+            expiryCts = new CancellationTokenSource();
+            expiryTimer = _time.CreateTimer(
+                static state => ((CancellationTokenSource)state!).Cancel(),
+                expiryCts,
+                QrExpiryTimeout,
+                Timeout.InfiniteTimeSpan);
+            linkedPollCts = CancellationTokenSource.CreateLinkedTokenSource(ct, expiryCts.Token);
+
+            CancellationToken pollToken = linkedPollCts.Token;
+            CancellationToken expiryToken = expiryCts.Token;
+
+            pollTask = Task.Run(async () =>
+            {
+                try
+                {
+                    AuthPollResult result = await qrSession.PollingWaitForResultAsync(pollToken).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(result.RefreshToken))
+                    {
+                        progressChannel.Writer.TryWrite(new AuthProgress.Failed("EMPTY_REFRESH_TOKEN", IsExpiredOrCancelled: false));
+                    }
+                    else
+                    {
+                        SteamCredentials credentials = BuildCredentialsFromPollResult(result, knownSteamId64: 0UL);
+                        progressChannel.Writer.TryWrite(new AuthProgress.Confirmed(credentials));
+                    }
+                }
+                catch (OperationCanceledException) when (expiryToken.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Info, "Auth", "QR_AUTH_EXPIRED",
+                        "QR authentication session expired after 180s.");
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("QR_EXPIRED", IsExpiredOrCancelled: true));
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // Caller cancelled enumeration; ReadAllAsync(ct) propagates cancellation.
+                }
+                catch (AuthenticationException authEx)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_POLL_REJECTED",
+                        $"QR authentication polling rejected (EResult={(int)authEx.Result}).");
+                    progressChannel.Writer.TryWrite(MapAuthenticationFailure(authEx.Result, isQr: true));
+                }
+                catch (Exception ex)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_POLL_ERROR",
+                        $"QR authentication polling failed: {ex.GetType().Name}.");
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("AUTH_POLL_ERROR", IsExpiredOrCancelled: false));
+                }
+                finally
+                {
+                    progressChannel.Writer.TryComplete();
+                }
+            }, CancellationToken.None);
+
+            await foreach (AuthProgress progress in progressChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                yield return progress;
+            }
+        }
+        finally
+        {
+            expiryTimer?.Dispose();
+            if (linkedPollCts is not null)
+            {
+                await linkedPollCts.CancelAsync().ConfigureAwait(false);
+                linkedPollCts.Dispose();
+            }
+
+            expiryCts?.Dispose();
+            await authClientHost.StopAsync().ConfigureAwait(false);
+
+            if (pollTask is not null)
+            {
+                try { await pollTask.ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    public async IAsyncEnumerable<AuthProgress> BeginCredentialAuthAsync(
+        string username,
+        char[] passwordBuffer,
+        string deviceFriendlyName,
+        IAuthChallengeResponder responder,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(passwordBuffer);
+        ArgumentNullException.ThrowIfNull(responder);
+
+        Task? pollTask = null;
+        CancellationTokenSource? timeoutCts = null;
+        CancellationTokenSource? linkedPollCts = null;
+        ITimer? timeoutTimer = null;
+        EphemeralAuthClientHost? authClientHost = null;
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(username) || passwordBuffer.Length == 0)
+            {
+                yield return new AuthProgress.Failed("INVALID_CREDENTIALS_INPUT", IsExpiredOrCancelled: false);
+                yield break;
+            }
+
+            yield return new AuthProgress.Connecting();
+
+            var progressChannel = Channel.CreateUnbounded<AuthProgress>(new UnboundedChannelOptions
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                AllowSynchronousContinuations = false
+            });
+
+            authClientHost = CreateEphemeralAuthClient();
+            bool connected = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
+            if (!connected)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_CONNECT_FAILED",
+                    "Failed to connect to Steam CM for credential authentication.");
+                yield return new AuthProgress.Failed("STEAM_CONNECT_FAILED", IsExpiredOrCancelled: false);
+                yield break;
+            }
+
+            timeoutCts = new CancellationTokenSource();
+            timeoutTimer = _time.CreateTimer(
+                static state => ((CancellationTokenSource)state!).Cancel(),
+                timeoutCts,
+                CredentialAuthTimeout,
+                Timeout.InfiniteTimeSpan);
+            linkedPollCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+            var authenticator = new WaipSteamAuthenticator(
+                responder,
+                progressChannel.Writer,
+                linkedPollCts.Token);
+
+            CredentialsAuthSession? credSession = null;
+            AuthProgress.Failed? startFailure = null;
+            try
+            {
+                try
+                {
+                    credSession = await authClientHost.Client.Authentication.BeginAuthSessionViaCredentialsAsync(
+                        new AuthSessionDetails
+                        {
+                            Username = username.Trim(),
+                            Password = new string(passwordBuffer),
+                            DeviceFriendlyName = NormalizeFriendlyName(deviceFriendlyName),
+                            IsPersistentSession = true,
+                            PlatformType = EAuthTokenPlatformType.k_EAuthTokenPlatformType_SteamClient,
+                            Authenticator = authenticator
+                        }).WaitAsync(ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // [P1-8] Immediately zero caller password buffer as soon as BeginAuthSessionViaCredentialsAsync returns.
+                    Array.Clear(passwordBuffer, 0, passwordBuffer.Length);
+                }
+            }
+            catch (AuthenticationException authEx)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_BEGIN_REJECTED",
+                    $"Steam rejected credential auth start (EResult={(int)authEx.Result}).");
+                startFailure = MapAuthenticationFailure(authEx.Result, isQr: false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_BEGIN_ERROR",
+                    $"Credential auth start failed: {ex.GetType().Name}.");
+                startFailure = new AuthProgress.Failed("CRED_AUTH_START_FAILED", IsExpiredOrCancelled: false);
+            }
+
+            if (startFailure is not null || credSession is null)
+            {
+                yield return startFailure ?? new AuthProgress.Failed("CRED_AUTH_START_FAILED", IsExpiredOrCancelled: false);
+                yield break;
+            }
+
+            CancellationToken pollToken = linkedPollCts.Token;
+            CancellationToken timeoutToken = timeoutCts.Token;
+
+            pollTask = Task.Run(async () =>
+            {
+                try
+                {
+                    AuthPollResult result = await credSession.PollingWaitForResultAsync(pollToken).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(result.RefreshToken))
+                    {
+                        progressChannel.Writer.TryWrite(new AuthProgress.Failed("EMPTY_REFRESH_TOKEN", IsExpiredOrCancelled: false));
+                    }
+                    else
+                    {
+                        ulong knownSteamId64 = credSession.SteamID?.ConvertToUInt64() ?? 0UL;
+                        SteamCredentials credentials = BuildCredentialsFromPollResult(result, knownSteamId64);
+                        progressChannel.Writer.TryWrite(new AuthProgress.Confirmed(credentials));
+                    }
+                }
+                catch (OperationCanceledException) when (authenticator.UserCancelledChallenge && !ct.IsCancellationRequested)
+                {
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("AUTH_CANCELLED", IsExpiredOrCancelled: true));
+                }
+                catch (OperationCanceledException) when (timeoutToken.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Info, "Auth", "CRED_AUTH_EXPIRED",
+                        "Credential authentication challenge timed out.");
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("AUTH_EXPIRED", IsExpiredOrCancelled: true));
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // Caller cancelled enumeration; ReadAllAsync(ct) propagates cancellation.
+                }
+                catch (AuthenticationException authEx)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_POLL_REJECTED",
+                        $"Credential authentication polling rejected (EResult={(int)authEx.Result}).");
+                    progressChannel.Writer.TryWrite(MapAuthenticationFailure(authEx.Result, isQr: false));
+                }
+                catch (Exception ex)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_POLL_ERROR",
+                        $"Credential authentication polling failed: {ex.GetType().Name}.");
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("AUTH_POLL_ERROR", IsExpiredOrCancelled: false));
+                }
+                finally
+                {
+                    progressChannel.Writer.TryComplete();
+                }
+            }, CancellationToken.None);
+
+            await foreach (AuthProgress progress in progressChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                yield return progress;
+            }
+        }
+        finally
+        {
+            // Defense-in-depth: guarantee passwordBuffer is always zeroed even on early exit or connect error.
+            Array.Clear(passwordBuffer, 0, passwordBuffer.Length);
+
+            timeoutTimer?.Dispose();
+            if (linkedPollCts is not null)
+            {
+                await linkedPollCts.CancelAsync().ConfigureAwait(false);
+                linkedPollCts.Dispose();
+            }
+
+            timeoutCts?.Dispose();
+            if (authClientHost is not null)
+            {
+                await authClientHost.StopAsync().ConfigureAwait(false);
+                authClientHost.Dispose();
+            }
+
+            if (pollTask is not null)
+            {
+                try { await pollTask.ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    public async Task ConnectAsync(SteamConnectOptions options, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.Credentials);
+        ArgumentNullException.ThrowIfNull(options.Identity);
+
+        await _sessionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (_activeSession is not null)
+            {
+                await TeardownSessionLockedAsync(_activeSession, emitGracefulDisconnect: false).ConfigureAwait(false);
+                _activeSession = null;
+            }
+
+            SteamConfiguration config = SteamConfiguration.Create(b => b
+                .WithProtocolTypes(ProtocolTypes.WebSocket | ProtocolTypes.Tcp)
+                .WithMachineInfoProvider(new WaipMachineInfoProvider(options.Identity.MachineId)));
+
+            var client = new SteamClient(config);
+            var session = new SessionRuntime(client, options, EmitEvent, _diagnostics);
+            client.AddHandler(session.PacketHandler);
+
+            session.RegisterCallbacks(
+                onConnected: () => HandleConnected(session),
+                onDisconnected: cb => HandleDisconnected(session, cb),
+                onLoggedOn: cb => HandleLoggedOn(session, cb),
+                onLoggedOff: cb => HandleLoggedOff(session, cb));
+
+            _activeSession = session;
+            session.StartPump();
+            try
+            {
+                client.Connect();
+            }
+            catch
+            {
+                _activeSession = null;
+                session.IsSuppressed = true;
+                await session.StopAndDisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    public Task SetGamesPlayedAsync(ulong shortcutGameId, string sanitizedExtraInfo, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        SessionRuntime? session = Volatile.Read(ref _activeSession);
+        if (session is null || !session.Client.IsConnected || !session.IsLoggedOn)
+            return Task.CompletedTask;
+
+        var msg = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
+            EMsg.ClientGamesPlayedWithDataBlob,
+            SteamKitProtobuf.Model);
+
+        msg.Body.client_os_type = ResolveClientOsTypeWireValue(session.Options.Platform);
+        msg.Body.games_played.Add(new CMsgClientGamesPlayed.GamePlayed
+        {
+            game_id = shortcutGameId,
+            game_extra_info = sanitizedExtraInfo ?? string.Empty
+        });
+
+        session.Client.Send(msg);
+        return Task.CompletedTask;
+    }
+
+    public Task ClearGamesPlayedAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        SessionRuntime? session = Volatile.Read(ref _activeSession);
+        if (session is null || !session.Client.IsConnected || !session.IsLoggedOn)
+            return Task.CompletedTask;
+
+        // Strictly empty games_played list via ClientGamesPlayedWithDataBlob — NEVER send ClientKickPlayingSession!
+        var msg = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
+            EMsg.ClientGamesPlayedWithDataBlob,
+            SteamKitProtobuf.Model);
+
+        msg.Body.client_os_type = ResolveClientOsTypeWireValue(session.Options.Platform);
+        session.Client.Send(msg);
+        return Task.CompletedTask;
+    }
+
+    public Task SetPersonaStateAsync(bool online, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        SessionRuntime? session = Volatile.Read(ref _activeSession);
+        if (session is null || !session.Client.IsConnected || !session.IsLoggedOn)
+            return Task.CompletedTask;
+
+        // Directly send CMsgClientChangeStatus with persona_set_by_user = false so user desktop choices always win.
+        var msg = new ClientMsgProtobuf<CMsgClientChangeStatus>(
+            EMsg.ClientChangeStatus,
+            SteamKitProtobuf.Model);
+
+        msg.Body.persona_state = (uint)(online ? EPersonaState.Online : EPersonaState.Offline);
+        msg.Body.persona_set_by_user = false;
+        session.Client.Send(msg);
+        return Task.CompletedTask;
+    }
+
+    public async Task<bool> TryRotateRefreshTokenAsync(SteamCredentials current, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(current);
+
+        SessionRuntime? session = Volatile.Read(ref _activeSession);
+        if (session is null || !session.Client.IsConnected || !session.IsLoggedOn || current.SteamId64 == 0)
+            return false;
+
+        try
+        {
+            AccessTokenGenerateResult result = await session.Client.Authentication
+                .GenerateAccessTokenForAppAsync(
+                    new SteamID(current.SteamId64),
+                    current.RefreshToken,
+                    allowRenewal: true)
+                .WaitAsync(ct)
+                .ConfigureAwait(false);
+
+            if (string.IsNullOrEmpty(result.RefreshToken))
+                return false;
+
+            long newExp = ResolveExpiryUnixSec(result.RefreshToken);
+            EmitEvent(new SteamSessionEvent.RefreshTokenRotated(result.RefreshToken, newExp));
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (AuthenticationException authEx)
+        {
+            _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "TOKEN_ROTATION_REJECTED",
+                $"Refresh token renewal rejected by Steam (EResult={(int)authEx.Result}).");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "TOKEN_ROTATION_ERROR",
+                $"Refresh token renewal failed: {ex.GetType().Name}.");
+            return false;
+        }
+    }
+
+    public async Task DisconnectAsync(CancellationToken ct)
+    {
+        if (_disposed)
+            return;
+
+        await _sessionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_activeSession is not null)
+            {
+                await TeardownSessionLockedAsync(_activeSession, emitGracefulDisconnect: true).ConfigureAwait(false);
+                _activeSession = null;
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        await _sessionLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+
+            if (_activeSession is not null)
+            {
+                await TeardownSessionLockedAsync(_activeSession, emitGracefulDisconnect: false).ConfigureAwait(false);
+                _activeSession = null;
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+
+        _eventChannel.Writer.TryComplete();
+        _sessionLock.Dispose();
+    }
+
+    private void HandleConnected(SessionRuntime session)
+    {
+        if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
+            return;
+
+        SteamConnectOptions options = session.Options;
+        session.SteamUser.LogOn(new SteamUser.LogOnDetails
+        {
+            Username = options.Credentials.AccountName,
+            AccessToken = options.Credentials.RefreshToken,
+            ShouldRememberPassword = true,
+            LoginID = options.Identity.LoginId,
+            MachineName = options.Identity.MachineName,
+            ChatMode = SteamUser.ChatMode.NewSteamChat,
+            ClientOSType = ResolveClientOsType(options.Platform)
+        });
+    }
+
+    private void HandleLoggedOn(SessionRuntime session, SteamUser.LoggedOnCallback callback)
+    {
+        if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
+            return;
+
+        if (callback.Result == EResult.OK)
+        {
+            session.IsLoggedOn = true;
+            session.PacketHandler.ResetSessionCache();
+
+            ulong steamId64 = callback.ClientSteamID?.ConvertToUInt64() ?? session.Options.Credentials.SteamId64;
+            session.SetOwnSteamId(steamId64);
+
+            SteamID targetSteamId = callback.ClientSteamID ?? new SteamID(steamId64);
+            session.SteamFriends.RequestFriendInfo(
+                targetSteamId,
+                EClientPersonaStateFlag.Status
+                | EClientPersonaStateFlag.PlayerName
+                | EClientPersonaStateFlag.Presence
+                | EClientPersonaStateFlag.GameExtraInfo);
+
+            int heartbeatSeconds = callback.OutOfGameSecsPerHeartbeat > 0
+                ? callback.OutOfGameSecsPerHeartbeat
+                : 30;
+
+            _diagnostics?.Record(DiagnosticLevel.Info, "Steam", "STEAM_LOGGED_ON",
+                $"Logged onto Steam CM (heartbeat={heartbeatSeconds}s).");
+            EmitEvent(new SteamSessionEvent.Connected(steamId64, heartbeatSeconds));
+            return;
+        }
+
+        session.IsLoggedOn = false;
+        session.PendingDisconnectResult = callback.Result;
+        SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
+
+        _diagnostics?.Record(DiagnosticLevel.Warning, "Steam", "STEAM_LOGON_FAILED",
+            $"Steam logon failed (EResult={(int)callback.Result}, Classified={reason}).");
+
+        session.TryEmitDisconnectedOnce(reason, (int)callback.Result);
+        session.Client.Disconnect();
+    }
+
+    private void HandleLoggedOff(SessionRuntime session, SteamUser.LoggedOffCallback callback)
+    {
+        if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
+            return;
+
+        session.IsLoggedOn = false;
+        session.PendingDisconnectResult = callback.Result;
+
+        SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
+        _diagnostics?.Record(DiagnosticLevel.Warning, "Steam", "STEAM_LOGGED_OFF",
+            $"Steam logged off session (EResult={(int)callback.Result}, Classified={reason}).");
+
+        session.TryEmitDisconnectedOnce(reason, (int)callback.Result);
+        if (session.Client.IsConnected)
+            session.Client.Disconnect();
+    }
+
+    private void HandleDisconnected(SessionRuntime session, SteamClient.DisconnectedCallback callback)
+    {
+        session.IsLoggedOn = false;
+        if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
+            return;
+
+        EResult? pendingResult = session.PendingDisconnectResult;
+        bool userInitiated = callback.UserInitiated || session.IsLocalGracefulDisconnect;
+        SteamDisconnectReason reason = ClassifyDisconnectReason(pendingResult, userInitiated);
+        int? rawResult = pendingResult is { } r ? (int)r : null;
+
+        _diagnostics?.Record(DiagnosticLevel.Info, "Steam", "STEAM_DISCONNECTED",
+            $"Steam CM disconnected (Reason={reason}, UserInitiated={userInitiated}, RawEResult={rawResult?.ToString() ?? "none"}).");
+
+        session.TryEmitDisconnectedOnce(reason, rawResult);
+    }
+
+    private async Task TeardownSessionLockedAsync(SessionRuntime session, bool emitGracefulDisconnect)
+    {
+        session.IsLocalGracefulDisconnect = true;
+        if (!emitGracefulDisconnect)
+            session.IsSuppressed = true;
+
+        try
+        {
+            if (session.IsLoggedOn && session.Client.IsConnected)
+                session.SteamUser.LogOff();
+        }
+        catch
+        {
+            // Best-effort logoff before disconnecting transport.
+        }
+
+        try
+        {
+            if (session.Client.IsConnected)
+                session.Client.Disconnect();
+        }
+        catch
+        {
+            // Best-effort disconnect.
+        }
+
+        if (emitGracefulDisconnect)
+            session.TryEmitDisconnectedOnce(SteamDisconnectReason.GracefulLocal, null);
+
+        await session.StopAndDisposeAsync().ConfigureAwait(false);
+    }
+
+    private void EmitEvent(SteamSessionEvent ev)
+    {
+        if (!_disposed)
+            _eventChannel.Writer.TryWrite(ev);
+    }
+
+    private SteamCredentials BuildCredentialsFromPollResult(AuthPollResult result, ulong knownSteamId64)
+    {
+        ulong steamId64 = knownSteamId64;
+        if (steamId64 == 0)
+            JwtExpiryParser.TryParseSubjectSteamId64(result.RefreshToken, out steamId64);
+
+        long expUnixSec = ResolveExpiryUnixSec(result.RefreshToken);
+        string accountName = result.AccountName ?? string.Empty;
+        string accountId = steamId64 != 0 ? $"steam:{steamId64}" : $"steam:{accountName}";
+
+        return new SteamCredentials(
+            AccountId: accountId,
+            AccountName: accountName,
+            SteamId64: steamId64,
+            RefreshToken: result.RefreshToken,
+            ExpiresAtUnixSec: expUnixSec);
+    }
+
+    private long ResolveExpiryUnixSec(string? refreshToken)
+    {
+        long exp = JwtExpiryParser.ParseExpUnixSec(refreshToken);
+        return exp > 0
+            ? exp
+            : (_time.GetUtcNow() + FallbackRefreshTokenLifetime).ToUnixTimeSeconds();
+    }
+
+    private EphemeralAuthClientHost CreateEphemeralAuthClient()
+    {
+        byte[] ephemeralSeed = new byte[20];
+        RandomNumberGenerator.Fill(ephemeralSeed);
+        SteamConfiguration config = SteamConfiguration.Create(b => b
+            .WithProtocolTypes(ProtocolTypes.WebSocket | ProtocolTypes.Tcp)
+            .WithMachineInfoProvider(new WaipMachineInfoProvider(ephemeralSeed)));
+        return new EphemeralAuthClientHost(config, _time);
+    }
+
+    private static string NormalizeFriendlyName(string? deviceFriendlyName)
+        => string.IsNullOrWhiteSpace(deviceFriendlyName) ? "WhatAmIPlaying" : deviceFriendlyName.Trim();
+
+    internal static EOSType ResolveClientOsType(PlatformKind platform)
+        => platform == PlatformKind.Windows ? EOSType.Win11 : EOSType.AndroidUnknown;
+
+    internal static uint ResolveClientOsTypeWireValue(PlatformKind platform)
+        => unchecked((uint)(platform == PlatformKind.Windows ? EOSType.Win11 : EOSType.AndroidUnknown));
+
+    internal static SteamDisconnectReason ClassifyDisconnectReason(EResult? result, bool userInitiated)
+    {
+        if (result is { } code)
+        {
+            return code switch
+            {
+                EResult.InvalidPassword
+                    or EResult.AccessDenied
+                    or EResult.Revoked
+                    or EResult.Expired
+                    or EResult.AccountDisabled
+                    or EResult.AccountLockedDown
+                    or EResult.AccountLogonDenied
+                    or EResult.AccountLoginDeniedNeedTwoFactor
+                    or EResult.RequirePasswordReEntry
+                    or EResult.CachedCredentialInvalid => SteamDisconnectReason.AuthRevoked,
+
+                EResult.LogonSessionReplaced
+                    or EResult.LoggedInElsewhere
+                    or EResult.AlreadyLoggedInElsewhere => SteamDisconnectReason.LogonSessionReplaced,
+
+                EResult.RateLimitExceeded
+                    or EResult.AccountLoginDeniedThrottle => SteamDisconnectReason.RateLimited,
+
+                EResult.ServiceUnavailable
+                    or EResult.TryAnotherCM
+                    or EResult.Busy
+                    or EResult.TryLater
+                    or EResult.Timeout => SteamDisconnectReason.ServerUnavailable,
+
+                _ => userInitiated ? SteamDisconnectReason.GracefulLocal : SteamDisconnectReason.NetworkLost
+            };
+        }
+
+        return userInitiated ? SteamDisconnectReason.GracefulLocal : SteamDisconnectReason.NetworkLost;
+    }
+
+    private static AuthProgress.Failed MapAuthenticationFailure(EResult result, bool isQr)
+    {
+        return result switch
+        {
+            EResult.Expired => new AuthProgress.Failed(isQr ? "QR_EXPIRED" : "AUTH_EXPIRED", IsExpiredOrCancelled: true),
+            EResult.Cancelled => new AuthProgress.Failed("AUTH_CANCELLED", IsExpiredOrCancelled: true),
+            EResult.InvalidPassword => new AuthProgress.Failed("INVALID_PASSWORD", IsExpiredOrCancelled: false),
+            EResult.RateLimitExceeded or EResult.AccountLoginDeniedThrottle =>
+                new AuthProgress.Failed("RATE_LIMITED", IsExpiredOrCancelled: false),
+            EResult.AccountLogonDenied or EResult.AccountLoginDeniedNeedTwoFactor =>
+                new AuthProgress.Failed("GUARD_REQUIRED", IsExpiredOrCancelled: false),
+            _ => new AuthProgress.Failed($"STEAM_AUTH_{(int)result}", IsExpiredOrCancelled: false)
+        };
+    }
+
+    private sealed class WaipSteamAuthenticator : IAuthenticator
+    {
+        private readonly IAuthChallengeResponder _responder;
+        private readonly ChannelWriter<AuthProgress> _progressWriter;
+        private readonly CancellationToken _ct;
+
+        private int _userCancelled;
+
+        public WaipSteamAuthenticator(
+            IAuthChallengeResponder responder,
+            ChannelWriter<AuthProgress> progressWriter,
+            CancellationToken ct)
+        {
+            _responder = responder;
+            _progressWriter = progressWriter;
+            _ct = ct;
+        }
+
+        public bool UserCancelledChallenge => Volatile.Read(ref _userCancelled) != 0;
+
+        public async Task<bool> AcceptDeviceConfirmationAsync()
+        {
+            _progressWriter.TryWrite(new AuthProgress.WaitingForChallenge(
+                AuthChallengeKind.DeviceConfirmationPush,
+                MaskedTargetHint: null,
+                PreviousCodeWasIncorrect: false));
+
+            await _responder.NotifyPushConfirmationRequiredAsync(_ct).ConfigureAwait(false);
+            return true;
+        }
+
+        public async Task<string> GetDeviceCodeAsync(bool previousCodeWasIncorrect)
+        {
+            _progressWriter.TryWrite(new AuthProgress.WaitingForChallenge(
+                AuthChallengeKind.DeviceTotpCode,
+                MaskedTargetHint: null,
+                PreviousCodeWasIncorrect: previousCodeWasIncorrect));
+
+            string? code = await _responder.RequestCodeAsync(
+                AuthChallengeKind.DeviceTotpCode,
+                maskedHint: null,
+                previousIncorrect: previousCodeWasIncorrect,
+                _ct).ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                Volatile.Write(ref _userCancelled, 1);
+                throw new OperationCanceledException("User cancelled device code challenge.");
+            }
+
+            return code.Trim();
+        }
+
+        public async Task<string> GetEmailCodeAsync(string email, bool previousCodeWasIncorrect)
+        {
+            _progressWriter.TryWrite(new AuthProgress.WaitingForChallenge(
+                AuthChallengeKind.EmailCode,
+                MaskedTargetHint: email,
+                PreviousCodeWasIncorrect: previousCodeWasIncorrect));
+
+            string? code = await _responder.RequestCodeAsync(
+                AuthChallengeKind.EmailCode,
+                maskedHint: email,
+                previousIncorrect: previousCodeWasIncorrect,
+                _ct).ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                Volatile.Write(ref _userCancelled, 1);
+                throw new OperationCanceledException("User cancelled email code challenge.");
+            }
+
+            return code.Trim();
+        }
+    }
+
+    private sealed class SessionRuntime
+    {
+        private readonly Action<SteamSessionEvent> _emitEvent;
+        private readonly DiagnosticRingBuffer? _diagnostics;
+        private readonly CallbackManager _callbackManager;
+        private readonly CancellationTokenSource _pumpCts = new();
+        private readonly List<IDisposable> _subscriptions = new(4);
+
+        private long _ownSteamId64;
+        private int _disconnectEmitted;
+        private Task? _pumpTask;
+
+        public SessionRuntime(
+            SteamClient client,
+            SteamConnectOptions options,
+            Action<SteamSessionEvent> emitEvent,
+            DiagnosticRingBuffer? diagnostics)
+        {
+            Client = client;
+            Options = options;
+            _emitEvent = emitEvent;
+            _diagnostics = diagnostics;
+            _callbackManager = new CallbackManager(client);
+            SteamUser = client.GetRequiredHandler<SteamUser>();
+            SteamFriends = client.GetRequiredHandler<SteamFriends>();
+            PacketHandler = new PresencePacketHandler(emitEvent, GetOwnSteamId, diagnostics);
+            SetOwnSteamId(options.Credentials.SteamId64);
+        }
+
+        public SteamClient Client { get; }
+        public SteamConnectOptions Options { get; }
+        public SteamUser SteamUser { get; }
+        public SteamFriends SteamFriends { get; }
+        public PresencePacketHandler PacketHandler { get; }
+
+        public volatile bool IsLoggedOn;
+        public volatile bool IsSuppressed;
+        public volatile bool IsLocalGracefulDisconnect;
+        public EResult? PendingDisconnectResult { get; set; }
+
+        public ulong GetOwnSteamId() => unchecked((ulong)Volatile.Read(ref _ownSteamId64));
+        public void SetOwnSteamId(ulong steamId64) => Volatile.Write(ref _ownSteamId64, unchecked((long)steamId64));
+
+        public void RegisterCallbacks(
+            Action onConnected,
+            Action<SteamClient.DisconnectedCallback> onDisconnected,
+            Action<SteamUser.LoggedOnCallback> onLoggedOn,
+            Action<SteamUser.LoggedOffCallback> onLoggedOff)
+        {
+            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.ConnectedCallback>(_ => onConnected()));
+            _subscriptions.Add(_callbackManager.Subscribe(onDisconnected));
+            _subscriptions.Add(_callbackManager.Subscribe(onLoggedOn));
+            _subscriptions.Add(_callbackManager.Subscribe(onLoggedOff));
+        }
+
+        public void StartPump()
+        {
+            _pumpTask = Task.Run(PumpLoopAsync, CancellationToken.None);
+        }
+
+        public void TryEmitDisconnectedOnce(SteamDisconnectReason reason, int? rawEResult)
+        {
+            if (Interlocked.Exchange(ref _disconnectEmitted, 1) == 0)
+                _emitEvent(new SteamSessionEvent.Disconnected(reason, rawEResult));
+        }
+
+        public async Task StopAndDisposeAsync()
+        {
+            await _pumpCts.CancelAsync().ConfigureAwait(false);
+
+            if (_pumpTask is not null)
+            {
+                try { await _pumpTask.ConfigureAwait(false); } catch { }
+            }
+
+            foreach (IDisposable sub in _subscriptions)
+                sub.Dispose();
+            _subscriptions.Clear();
+
+            _pumpCts.Dispose();
+        }
+
+        private async Task PumpLoopAsync()
+        {
+            CancellationToken ct = _pumpCts.Token;
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await _callbackManager.RunWaitCallbackAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Warning, "Steam", "CALLBACK_PUMP_ERROR",
+                        $"Steam callback pump caught exception: {ex.GetType().Name}.");
+                }
+            }
+        }
+    }
+
+    private sealed class EphemeralAuthClientHost : IDisposable
+    {
+        private readonly TimeProvider _time;
+        private readonly CallbackManager _callbackManager;
+        private readonly CancellationTokenSource _pumpCts = new();
+        private readonly TaskCompletionSource<bool> _connectedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<IDisposable> _subscriptions = new(2);
+        private Task? _pumpTask;
+
+        public EphemeralAuthClientHost(SteamConfiguration config, TimeProvider time)
+        {
+            _time = time;
+            Client = new SteamClient(config);
+            _callbackManager = new CallbackManager(Client);
+            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.ConnectedCallback>(_ => _connectedTcs.TrySetResult(true)));
+            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.DisconnectedCallback>(_ => _connectedTcs.TrySetResult(false)));
+        }
+
+        public SteamClient Client { get; }
+
+        public async Task<bool> ConnectAsync(TimeSpan timeout, CancellationToken ct)
+        {
+            _pumpTask = Task.Run(PumpLoopAsync, CancellationToken.None);
+            Client.Connect();
+
+            using var timeoutCts = new CancellationTokenSource();
+            using ITimer timer = _time.CreateTimer(
+                static state => ((CancellationTokenSource)state!).Cancel(),
+                timeoutCts,
+                timeout,
+                Timeout.InfiniteTimeSpan);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+            try
+            {
+                return await _connectedTcs.Task.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                return false;
+            }
+        }
+
+        public async Task StopAsync()
+        {
+            try
+            {
+                if (Client.IsConnected)
+                    Client.Disconnect();
+            }
+            catch
+            {
+                // Best-effort auth transport cleanup.
+            }
+
+            await _pumpCts.CancelAsync().ConfigureAwait(false);
+            if (_pumpTask is not null)
+            {
+                try { await _pumpTask.ConfigureAwait(false); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (IDisposable sub in _subscriptions)
+                sub.Dispose();
+            _subscriptions.Clear();
+            _pumpCts.Dispose();
+        }
+
+        private async Task PumpLoopAsync()
+        {
+            CancellationToken ct = _pumpCts.Token;
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await _callbackManager.RunWaitCallbackAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Ignore transient callback errors during ephemeral auth teardown.
+                }
+            }
+        }
+    }
+}

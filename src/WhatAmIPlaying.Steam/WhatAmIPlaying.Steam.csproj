@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>WhatAmIPlaying.Steam</AssemblyName>
+    <RootNamespace>WhatAmIPlaying.Steam</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WhatAmIPlaying.Core\WhatAmIPlaying.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SteamKit2" />
+  </ItemGroup>
+</Project>
