@@ -4,32 +4,16 @@
         android:height="108dp"
         android:viewportWidth="108"
         android:viewportHeight="108">
-    <!-- Clean geometric gamepad + live presence radar wave inside 72dp safe zone -->
+    <!-- E3 centered emerald-green controller LED capsule bar (strictly inside 66dp safe zone) -->
     <path
-        android:fillColor="#10B981"
-        android:pathData="M34,46C27.5,46 23,51.2 22.2,58.2L20.5,70.2C19.8,74.8 23.3,78 27.6,78C30.4,78 33.1,76.3 34.7,73.7L38.2,68H69.8L73.3,73.7C74.9,76.3 77.6,78 80.4,78C84.7,78 88.2,74.8 87.5,70.2L85.8,58.2C85,51.2 80.5,46 74,46H34Z" />
-    <!-- D-Pad -->
-    <path
-        android:fillColor="#0F172A"
-        android:pathData="M36,53H41V57H45V62H41V66H36V62H32V57H36V53Z" />
-    <!-- Action buttons -->
-    <path
-        android:fillColor="#0F172A"
-        android:pathData="M71,54A3,3 0 1,0 71,60A3,3 0 1,0 71,54Z" />
-    <path
-        android:fillColor="#0F172A"
-        android:pathData="M64,59A3,3 0 1,0 64,65A3,3 0 1,0 64,59Z" />
-    <!-- Presence broadcast arc -->
+        android:fillColor="#1AC765"
+        android:pathData="M46.96,32.63L61.04,32.63A2.4,2.4 0 0,1 61.04,37.43L46.96,37.43A2.4,2.4 0 0,1 46.96,32.63Z" />
+    <!-- E3 white overlapping-ribbon monoline gamepad with crisp butt-cut center crossover -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#38BDF8"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round"
-        android:pathData="M42,36C48.5,30.5 59.5,30.5 66,36" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#10B981"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round"
-        android:pathData="M47,41.5C51,38.2 57,38.2 61,41.5" />
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.69"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round"
+        android:pathData="M49.51,50.12C46.86,47.47 44.51,45.99 41.35,45.99C36.46,45.99 33.5,49.1 32.33,54.41C31.41,58.69 30.54,63.28 29.88,67.26C29.16,70.83 31.36,72.87 34.26,72.87C36.86,72.87 38.7,71.14 41.45,67.97C47.78,61.24 55.43,53.18 60.32,48.29C62.36,46.55 64.3,45.99 66.65,45.99C71.54,45.99 74.5,49.1 75.67,54.41C76.59,58.69 77.46,63.28 78.12,67.26C78.84,70.83 76.64,72.87 73.74,72.87C71.14,72.87 69.3,71.14 66.55,67.97C63.79,65.02 61.04,62.06 58.49,59.3" />
 </vector>

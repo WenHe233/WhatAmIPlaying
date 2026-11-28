@@ -320,6 +320,7 @@ jobs:
             -v "$env:VER" `
             -p ./dist/win-x64 `
             -e WhatAmIPlaying.exe `
+            --icon src/WhatAmIPlaying.Windows/Assets/app.ico `
             --packTitle "WhatAmIPlaying" `
             --noPortable `
             -o ./releases/win

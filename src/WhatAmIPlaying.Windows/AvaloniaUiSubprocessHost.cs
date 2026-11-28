@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.UI;
@@ -86,6 +87,7 @@ internal static class AvaloniaUiSubprocessHost
         mainWindow = new Window
         {
             Title = "WhatAmIPlaying",
+            Icon = LoadAppWindowIcon(),
             Width = clampedBounds?.Width ?? DefaultWindowWidth,
             Height = clampedBounds?.Height ?? DefaultWindowHeight,
             MinWidth = MinWindowWidth,
@@ -255,6 +257,19 @@ internal static class AvaloniaUiSubprocessHost
         }
         catch
         {
+        }
+    }
+
+    private static WindowIcon? LoadAppWindowIcon()
+    {
+        try
+        {
+            using Stream stream = AssetLoader.Open(new Uri("avares://WhatAmIPlaying.UI/Assets/app-icon.png"));
+            return new WindowIcon(stream);
+        }
+        catch
+        {
+            return null;
         }
     }
 

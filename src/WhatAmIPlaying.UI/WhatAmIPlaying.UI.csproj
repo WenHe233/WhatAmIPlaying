@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AvaloniaResource Include="Assets\app-icon.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\WhatAmIPlaying.Core\WhatAmIPlaying.Core.csproj" />
   </ItemGroup>
 

@@ -40,15 +40,12 @@
                             <Grid ColumnDefinitions="Auto,*,Auto"
                                   Margin="6,4,6,14"
                                   ColumnSpacing="10">
-                                <Border Width="34"
-                                        Height="34"
-                                        CornerRadius="9"
-                                        Background="{Binding CurrentVisualState, Converter={x:Static conv:WaipConverters.PresenceStateToSoftBackground}}">
-                                    <PathIcon Width="18"
-                                              Height="18"
-                                              Data="{StaticResource WaipIconGamepad}"
-                                              Foreground="{Binding CurrentVisualState, Converter={x:Static conv:WaipConverters.PresenceStateToBrush}}" />
-                                </Border>
+                                <Image Width="34"
+                                       Height="34"
+                                       Source="avares://WhatAmIPlaying.UI/Assets/app-icon.png"
+                                       Stretch="Uniform"
+                                       VerticalAlignment="Center"
+                                       RenderOptions.BitmapInterpolationMode="HighQuality" />
                                 <StackPanel Grid.Column="1"
                                             VerticalAlignment="Center"
                                             IsVisible="{Binding !IsNavCollapsed}">
