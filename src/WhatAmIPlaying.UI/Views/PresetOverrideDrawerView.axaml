@@ -1,0 +1,40 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             x:Class="WhatAmIPlaying.UI.Views.PresetOverrideDrawerView"
+             x:DataType="vm:PresetOverrideViewModel"
+             Padding="16">
+    <StackPanel Spacing="14">
+        <Border Classes="WaipSubtleCard">
+            <StackPanel Spacing="2">
+                <TextBlock Text="{Binding LocalizedDefaultName}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Preset.TargetPlatformId}" Classes="WaipCaption WaipMono" />
+            </StackPanel>
+        </Border>
+
+        <u:Form LabelPosition="Top">
+            <TextBox u:FormItem.Label="{Binding Loc[Presets.OverrideTemplate]}"
+                     Watermark="{Binding LocalizedDefaultName}"
+                     Text="{Binding DisplayTemplateOverride, Mode=TwoWay}" />
+
+            <u:EnumSelector u:FormItem.Label="{Binding Loc[Presets.OverrideTracking]}"
+                            EnumType="{x:Type domain:TrackingMode}"
+                            Value="{Binding TrackingMode, Mode=TwoWay}" />
+        </u:Form>
+
+        <ToggleSwitch Content="{Binding Loc[Common.Enabled]}"
+                      IsChecked="{Binding Enabled, Mode=TwoWay}" />
+
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" Margin="0,8,0,0">
+            <Button Grid.Column="1"
+                    Content="{Binding Loc[Common.Cancel]}"
+                    Command="{Binding CancelCommand}" />
+            <Button Grid.Column="2"
+                    Classes="Primary"
+                    Content="{Binding Loc[Common.Save]}"
+                    Command="{Binding SaveOverrideCommand}" />
+        </Grid>
+    </StackPanel>
+</UserControl>

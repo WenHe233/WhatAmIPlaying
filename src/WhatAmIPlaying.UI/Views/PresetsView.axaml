@@ -1,0 +1,127 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
+             x:Class="WhatAmIPlaying.UI.Views.PresetsView"
+             x:DataType="vm:PresetsViewModel">
+    <ScrollViewer Padding="20,18">
+        <StackPanel MaxWidth="960" Spacing="16">
+
+            <!-- Header -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Loc[Presets.Title]}" Classes="WaipPageTitle" />
+                    <TextBlock Text="{Binding Loc[Presets.Subtitle]}" Classes="WaipCaption" />
+                </StackPanel>
+                <Border Grid.Column="1" Classes="WaipTag" VerticalAlignment="Center">
+                    <TextBlock FontSize="12">
+                        <Run Text="{Binding VisiblePresetCount}" />
+                        <Run Text=" / " />
+                        <Run Text="{Binding TotalPresetCount}" />
+                    </TextBlock>
+                </Border>
+            </Grid>
+
+            <!-- Search & Category/Platform Tag Filters -->
+            <Border Classes="WaipCard">
+                <StackPanel Spacing="12">
+                    <TextBox Classes="ClearButton"
+                             Watermark="{Binding Loc[Common.Search]}"
+                             Text="{Binding SearchText, Mode=TwoWay}" />
+
+                    <!-- Category Filter Tags -->
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsCategoryAll, Mode=OneWay}"
+                                      Command="{Binding FilterCategoryAllCommand}"
+                                      Content="{Binding Loc[Presets.Category.All]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsCategoryGame, Mode=OneWay}"
+                                      Command="{Binding FilterCategoryGameCommand}"
+                                      Content="{Binding Loc[Presets.Category.Game]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsCategoryEmulator, Mode=OneWay}"
+                                      Command="{Binding FilterCategoryEmulatorCommand}"
+                                      Content="{Binding Loc[Presets.Category.Emulator]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsCategoryCreative, Mode=OneWay}"
+                                      Command="{Binding FilterCategoryCreativeCommand}"
+                                      Content="{Binding Loc[Presets.Category.Creative]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsCategoryDev, Mode=OneWay}"
+                                      Command="{Binding FilterCategoryDevCommand}"
+                                      Content="{Binding Loc[Presets.Category.Dev]}" />
+
+                        <u:ClosableTag IsVisible="{Binding HasActiveCategoryFilter}"
+                                       Content="{Binding SelectedCategory}"
+                                       Command="{Binding FilterCategoryAllCommand}" />
+                    </WrapPanel>
+
+                    <!-- Platform Filter -->
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsPlatformAll, Mode=OneWay}"
+                                      Command="{Binding FilterPlatformAllCommand}"
+                                      Content="{Binding Loc[Common.All]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsPlatformWindows, Mode=OneWay}"
+                                      Command="{Binding FilterPlatformWindowsCommand}"
+                                      Content="{Binding Loc[Common.Windows]}" />
+                        <ToggleButton Classes="WaipFilterChip"
+                                      IsChecked="{Binding IsPlatformAndroid, Mode=OneWay}"
+                                      Command="{Binding FilterPlatformAndroidCommand}"
+                                      Content="{Binding Loc[Common.Android]}" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Preset Catalog Items -->
+            <u:Loading IsLoading="{Binding IsLoading}">
+                <ItemsControl ItemsSource="{Binding FilteredPresets}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:PresetItemViewModel">
+                            <Border Classes="WaipCard" Margin="0,0,0,10" Padding="14,12">
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+                                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                                        <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                                            <TextBlock Text="{Binding EffectiveDisplayName}" FontWeight="SemiBold" FontSize="14" />
+                                            <Border Classes="WaipTag">
+                                                <TextBlock Text="{Binding Platform, Converter={x:Static conv:WaipConverters.PlatformKindToLabel}}"
+                                                           FontSize="11" />
+                                            </Border>
+                                            <Border Classes="WaipTag">
+                                                <TextBlock Text="{Binding Category}" FontSize="11" />
+                                            </Border>
+                                            <u:Badge IsVisible="{Binding IsDetectedOnDevice}"
+                                                     Header="{Binding Loc[Presets.InstalledBadge]}" />
+                                            <u:Badge IsVisible="{Binding HasOverride}"
+                                                     Header="{Binding Loc[Presets.OverriddenBadge]}" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding TargetPlatformId}" Classes="WaipCaption WaipMono" />
+                                    </StackPanel>
+
+                                    <ToggleSwitch Grid.Column="1"
+                                                  VerticalAlignment="Center"
+                                                  IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
+
+                                    <Button Grid.Column="2"
+                                            VerticalAlignment="Center"
+                                            Content="{Binding Loc[Presets.Customize]}"
+                                            Command="{Binding CustomizeCommand}" />
+
+                                    <Button Grid.Column="3"
+                                            IsVisible="{Binding HasOverride}"
+                                            VerticalAlignment="Center"
+                                            Theme="{DynamicResource BorderlessButton}"
+                                            Content="{Binding Loc[Presets.ResetOverride]}"
+                                            Command="{Binding ResetCommand}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </u:Loading>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
