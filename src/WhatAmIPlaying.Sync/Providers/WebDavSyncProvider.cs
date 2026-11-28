@@ -72,9 +72,9 @@ public sealed class WebDavSyncProvider : ISyncRemoteProvider
 
             return new RemoteConfigFetchResult(true, true, body, etag, "OK");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new RemoteConfigFetchResult(false, false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ex.Message));
+            return new RemoteConfigFetchResult(false, false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (ResponseSizeLimitExceededException)
         {
@@ -140,9 +140,9 @@ public sealed class WebDavSyncProvider : ISyncRemoteProvider
             string? newEtag = response.Headers.ETag?.Tag;
             return new RemoteConfigPushResult(true, newEtag, null, "OK");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new RemoteConfigPushResult(false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ex.Message));
+            return new RemoteConfigPushResult(false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -196,9 +196,9 @@ public sealed class WebDavSyncProvider : ISyncRemoteProvider
 
             return new SyncOperationResult(false, "HTTP_ERROR", 0, 0, 0, $"WebDAV probe returned HTTP {(int)status}.");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new SyncOperationResult(false, "SSRF_BLOCKED", 0, 0, 0, LogSanitizer.ScrubForExport(ex.Message));
+            return new SyncOperationResult(false, "SSRF_BLOCKED", 0, 0, 0, LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -331,4 +331,24 @@ public sealed class WebDavSyncProvider : ISyncRemoteProvider
            && etag.Length >= 2
            && etag[0] == '"'
            && etag[^1] == '"';
+
+    private static SyncSsrfBlockedException? FindSsrfException(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is SyncSsrfBlockedException ssrf)
+                return ssrf;
+
+            if (cur is AggregateException agg)
+            {
+                foreach (Exception inner in agg.InnerExceptions)
+                {
+                    if (FindSsrfException(inner) is { } found)
+                        return found;
+                }
+            }
+        }
+
+        return null;
+    }
 }

@@ -98,9 +98,9 @@ public sealed partial class GitHubGistSyncProvider : ISyncRemoteProvider
             string? etag = response.Headers.ETag?.Tag ?? gist.UpdatedAt?.ToString("O");
             return new RemoteConfigFetchResult(true, true, file.Content ?? string.Empty, etag, "OK");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new RemoteConfigFetchResult(false, false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ex.Message));
+            return new RemoteConfigFetchResult(false, false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (ResponseSizeLimitExceededException)
         {
@@ -189,9 +189,9 @@ public sealed partial class GitHubGistSyncProvider : ISyncRemoteProvider
 
             return new RemoteConfigPushResult(true, newEtag, resolvedGistId, "OK");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new RemoteConfigPushResult(false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ex.Message));
+            return new RemoteConfigPushResult(false, null, null, "SSRF_BLOCKED", LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (ResponseSizeLimitExceededException)
         {
@@ -252,9 +252,9 @@ public sealed partial class GitHubGistSyncProvider : ISyncRemoteProvider
 
             return new SyncOperationResult(false, "HTTP_ERROR", 0, 0, 0, $"GitHub Gist probe returned HTTP {(int)response.StatusCode}.");
         }
-        catch (SyncSsrfBlockedException ex)
+        catch (Exception ex) when (FindSsrfException(ex) is { } ssrf)
         {
-            return new SyncOperationResult(false, "SSRF_BLOCKED", 0, 0, 0, LogSanitizer.ScrubForExport(ex.Message));
+            return new SyncOperationResult(false, "SSRF_BLOCKED", 0, 0, 0, LogSanitizer.ScrubForExport(ssrf.Message));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -276,4 +276,24 @@ public sealed partial class GitHubGistSyncProvider : ISyncRemoteProvider
 
     private static bool IsRedirectStatus(HttpStatusCode statusCode)
         => (int)statusCode is >= 300 and < 400;
+
+    private static SyncSsrfBlockedException? FindSsrfException(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is SyncSsrfBlockedException ssrf)
+                return ssrf;
+
+            if (cur is AggregateException agg)
+            {
+                foreach (Exception inner in agg.InnerExceptions)
+                {
+                    if (FindSsrfException(inner) is { } found)
+                        return found;
+                }
+            }
+        }
+
+        return null;
+    }
 }
