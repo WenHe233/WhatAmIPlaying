@@ -163,6 +163,7 @@ public sealed class SyncUrlValidatorTests
     [InlineData("   ")]
     [InlineData("not-a-valid-url")]
     [InlineData("/relative/path")]
+    [InlineData("//example.com/dav/")]
     public void ValidateEndpoint_RejectsEmptyOrMalformedUrlsAsInvalid(string? rawUrl)
     {
         EndpointValidationResult res = SyncUrlValidator.ValidateEndpoint(rawUrl, allowPrivateLanNas: true);

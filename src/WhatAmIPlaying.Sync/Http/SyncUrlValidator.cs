@@ -35,7 +35,11 @@ public static class SyncUrlValidator
             return EndpointValidationResult.Invalid("Sync endpoint URL cannot be empty.");
 
         string trimmed = rawUrl.Trim();
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+        // On Unix (Linux/Android), Uri.TryCreate treats rooted paths like "/relative/path" as implicit file:// URIs,
+        // and on Windows/Unix UNC paths ("//host/path") also become implicit file:// URIs.
+        // Reject any implicit file URI lacking an explicit "file:" scheme as INVALID_URL across all OSes.
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri)
+            || (uri.IsFile && !trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase)))
             return EndpointValidationResult.Invalid("Sync endpoint URL is not a valid absolute URI.");
 
         if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
