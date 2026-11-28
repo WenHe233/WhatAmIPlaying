@@ -46,7 +46,7 @@ internal static class AvaloniaUiSubprocessHost
         }
         catch
         {
-            return ciSmokeTest ? 0 : 1;
+            return 1;
         }
 
         LocalDeviceConfig? initialLocalConfig = null;
