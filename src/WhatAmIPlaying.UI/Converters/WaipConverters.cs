@@ -16,6 +16,16 @@ public static class WaipConverters
     private static readonly SolidColorBrush DiagInfoBrush = new(Color.Parse("#3B82F6"));
     private static readonly SolidColorBrush DiagWarnBrush = new(Color.Parse("#F59E0B"));
     private static readonly SolidColorBrush DiagErrBrush = new(Color.Parse("#EF4444"));
+    private static readonly SolidColorBrush StageSuccessBrush = new(Color.Parse("#10B981"));
+    private static readonly SolidColorBrush StageSuccessBgBrush = new(Color.Parse("#1F10B981"));
+    private static readonly SolidColorBrush StageOngoingBrush = new(Color.Parse("#3B82F6"));
+    private static readonly SolidColorBrush StageOngoingBgBrush = new(Color.Parse("#1F3B82F6"));
+    private static readonly SolidColorBrush StageWarningBrush = new(Color.Parse("#F59E0B"));
+    private static readonly SolidColorBrush StageWarningBgBrush = new(Color.Parse("#1FF59E0B"));
+    private static readonly SolidColorBrush StageErrorBrush = new(Color.Parse("#EF4444"));
+    private static readonly SolidColorBrush StageErrorBgBrush = new(Color.Parse("#1FEF4444"));
+    private static readonly SolidColorBrush StageDefaultBrush = new(Color.Parse("#64748B"));
+    private static readonly SolidColorBrush StageDefaultBgBrush = new(Color.Parse("#1F64748B"));
 
     public static IValueConverter StringNotEmpty { get; } =
         new FuncValueConverter<string?, bool>(s => !string.IsNullOrWhiteSpace(s));
@@ -84,6 +94,26 @@ public static class WaipConverters
             return Application.Current.TryGetResource(key, Application.Current.ActualThemeVariant, out object? res)
                 ? res as StreamGeometry
                 : null;
+        });
+
+    public static IValueConverter TimelineItemTypeToBrush { get; } =
+        new FuncValueConverter<TimelineItemType, IBrush>(t => t switch
+        {
+            TimelineItemType.Success => StageSuccessBrush,
+            TimelineItemType.Ongoing => StageOngoingBrush,
+            TimelineItemType.Warning => StageWarningBrush,
+            TimelineItemType.Error => StageErrorBrush,
+            _ => StageDefaultBrush
+        });
+
+    public static IValueConverter TimelineItemTypeToSoftBackground { get; } =
+        new FuncValueConverter<TimelineItemType, IBrush>(t => t switch
+        {
+            TimelineItemType.Success => StageSuccessBgBrush,
+            TimelineItemType.Ongoing => StageOngoingBgBrush,
+            TimelineItemType.Warning => StageWarningBgBrush,
+            TimelineItemType.Error => StageErrorBgBrush,
+            _ => StageDefaultBgBrush
         });
 
     public static IValueConverter StepIndexToTimelineType(int stepNumber) =>

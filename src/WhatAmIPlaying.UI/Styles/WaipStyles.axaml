@@ -42,9 +42,61 @@
         <Setter Property="Padding" Value="8,3" />
     </Style>
 
+    <!-- Fixed 12px radius avoids Skia/Avalonia elliptical distortion caused by CornerRadius=999 on wide badges -->
     <Style Selector="Border.WaipStatusPill">
-        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="10,4" />
+    </Style>
+
+    <!-- Modern Segmented Control track + tab buttons (crisp rounded rectangles, zero oval stretching) -->
+    <Style Selector="Border.WaipSegmentedTrack">
+        <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Padding" Value="4" />
+    </Style>
+
+    <Style Selector="ToggleButton.WaipSegmentTab">
+        <Setter Property="Height" Value="38" />
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource SemiColorText1}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="PART_TabSurface"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="ToggleButton.WaipSegmentTab:pointerover /template/ Border#PART_TabSurface">
+        <Setter Property="Background" Value="{DynamicResource SemiColorFill1}" />
+    </Style>
+    <Style Selector="ToggleButton.WaipSegmentTab:checked">
+        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorPrimary}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemiColorPrimary}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ToggleButton.WaipSegmentTab:checked:pointerover /template/ Border#PART_TabSurface">
+        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
     </Style>
 
     <Style Selector="TextBlock.WaipPageTitle">
@@ -101,19 +153,42 @@
         <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
     </Style>
 
-    <!-- Filter chip toggle button -->
+    <!-- Filter chip toggle button (CornerRadius=8 keeps crisp rounded corners at every width) -->
     <Style Selector="ToggleButton.WaipFilterChip">
-        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="12,5" />
-        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="MinHeight" Value="32" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
         <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
         <Setter Property="Foreground" Value="{DynamicResource SemiColorText1}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="PART_ChipSurface"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="ToggleButton.WaipFilterChip:pointerover /template/ Border#PART_ChipSurface">
+        <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
     </Style>
     <Style Selector="ToggleButton.WaipFilterChip:checked">
         <Setter Property="BorderBrush" Value="{DynamicResource SemiColorPrimary}" />
         <Setter Property="Background" Value="{DynamicResource SemiColorPrimaryLight}" />
         <Setter Property="Foreground" Value="{DynamicResource SemiColorPrimary}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ToggleButton.WaipFilterChip:checked:pointerover /template/ Border#PART_ChipSurface">
+        <Setter Property="Background" Value="{DynamicResource SemiColorPrimaryLight}" />
     </Style>
 </Styles>

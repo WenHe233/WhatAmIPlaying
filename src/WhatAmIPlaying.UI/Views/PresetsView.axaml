@@ -77,7 +77,7 @@
             </Border>
 
             <!-- Preset Catalog Items -->
-            <u:Loading IsLoading="{Binding IsLoading}">
+            <u:LoadingContainer IsLoading="{Binding IsLoading}">
                 <ItemsControl ItemsSource="{Binding FilteredPresets}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:PresetItemViewModel">
@@ -121,7 +121,7 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </u:Loading>
+            </u:LoadingContainer>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

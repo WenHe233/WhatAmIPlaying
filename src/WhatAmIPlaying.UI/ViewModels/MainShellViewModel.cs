@@ -256,8 +256,10 @@ public sealed partial class MainShellViewModel : ObservableObject
                 ApplySnapshot(initial);
                 if (!local.OnboardingCompleted || initial.SignedInAccount is null)
                 {
+                    bool alreadyShowingOnboarding = ShowOnboarding;
                     ShowOnboarding = true;
-                    _ = Onboarding.InitializeAsync(startAtStep: initial.SignedInAccount is null ? 1 : 2);
+                    if (!alreadyShowingOnboarding)
+                        _ = Onboarding.InitializeAsync(startAtStep: initial.SignedInAccount is null ? 1 : 2);
                 }
             });
 

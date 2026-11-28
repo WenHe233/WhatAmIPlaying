@@ -68,18 +68,21 @@
                          Watermark="yuanshen.exe / com.mihoyo.genshinimpact"
                          Text="{Binding TargetPlatformId, Mode=TwoWay}" />
 
-                <StackPanel u:FormItem.Label="{Binding Loc[Rules.Field.Tier]}"
-                            Orientation="Horizontal"
-                            Spacing="8">
-                    <ToggleButton Classes="WaipFilterChip"
-                                  IsChecked="{Binding IsNonSteamGameTier, Mode=OneWay}"
-                                  Command="{Binding SelectGameTierCommand}"
-                                  Content="{Binding Loc[Tier.NonSteamGame]}" />
-                    <ToggleButton Classes="WaipFilterChip"
-                                  IsChecked="{Binding !IsNonSteamGameTier, Mode=OneWay}"
-                                  Command="{Binding SelectAppTierCommand}"
-                                  Content="{Binding Loc[Tier.WhitelistedApp]}" />
-                </StackPanel>
+                <Border u:FormItem.Label="{Binding Loc[Rules.Field.Tier]}"
+                        Classes="WaipSegmentedTrack">
+                    <UniformGrid Columns="2">
+                        <ToggleButton Classes="WaipSegmentTab"
+                                      Margin="0,0,2,0"
+                                      IsChecked="{Binding IsNonSteamGameTier, Mode=OneWay}"
+                                      Command="{Binding SelectGameTierCommand}"
+                                      Content="{Binding Loc[Tier.NonSteamGame]}" />
+                        <ToggleButton Classes="WaipSegmentTab"
+                                      Margin="2,0,0,0"
+                                      IsChecked="{Binding !IsNonSteamGameTier, Mode=OneWay}"
+                                      Command="{Binding SelectAppTierCommand}"
+                                      Content="{Binding Loc[Tier.WhitelistedApp]}" />
+                    </UniformGrid>
+                </Border>
 
                 <u:EnumSelector u:FormItem.Label="{Binding Loc[Rules.Field.Tracking]}"
                                 EnumType="{x:Type domain:TrackingMode}"

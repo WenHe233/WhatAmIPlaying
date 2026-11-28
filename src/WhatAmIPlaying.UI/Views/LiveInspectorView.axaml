@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.LiveInspectorView"
              x:DataType="vm:LiveInspectorViewModel">
     <ScrollViewer Padding="20,18">
@@ -72,25 +73,110 @@
                       Content="{Binding RealGameExplanationText}"
                       CanClose="False" />
 
-            <!-- Vertical 5-Stage u:Timeline -->
-            <Border Classes="WaipCard">
-                <u:Timeline Mode="Left">
-                    <u:TimelineItem Header="{Binding Loc[Inspector.Stage1]}"
-                                    Content="{Binding Stage1Detail}"
-                                    Type="{Binding Stage1Type}" />
-                    <u:TimelineItem Header="{Binding Loc[Inspector.Stage2]}"
-                                    Content="{Binding Stage2Detail}"
-                                    Type="{Binding Stage2Type}" />
-                    <u:TimelineItem Header="{Binding Loc[Inspector.Stage3]}"
-                                    Content="{Binding Stage3Detail}"
-                                    Type="{Binding Stage3Type}" />
-                    <u:TimelineItem Header="{Binding Loc[Inspector.Stage4]}"
-                                    Content="{Binding Stage4Detail}"
-                                    Type="{Binding Stage4Type}" />
-                    <u:TimelineItem Header="{Binding Loc[Inspector.Stage5]}"
-                                    Content="{Binding Stage5Detail}"
-                                    Type="{Binding Stage5Type}" />
-                </u:Timeline>
+            <!-- Crisp Vertical 5-Stage Diagnostic Pipeline (Zero 0001-01-01 Timestamps) -->
+            <Border Classes="WaipCard" Padding="18,16">
+                <StackPanel Spacing="0">
+                    <!-- Stage 1 -->
+                    <Grid ColumnDefinitions="32,*" ColumnSpacing="12">
+                        <Grid Grid.Column="0" RowDefinitions="26,*">
+                            <Border Width="26" Height="26" CornerRadius="13"
+                                    Background="{Binding Stage1Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToSoftBackground}}"
+                                    BorderBrush="{Binding Stage1Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                    BorderThickness="1.5">
+                                <TextBlock Text="1" FontSize="12" FontWeight="Bold"
+                                           Foreground="{Binding Stage1Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Grid.Row="1" Width="2" MinHeight="18" Margin="0,4"
+                                    HorizontalAlignment="Center"
+                                    Background="{DynamicResource SemiColorBorder}" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,2,0,14">
+                            <TextBlock Text="{Binding Loc[Inspector.Stage1]}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding Stage1Detail}" Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Stage 2 -->
+                    <Grid ColumnDefinitions="32,*" ColumnSpacing="12">
+                        <Grid Grid.Column="0" RowDefinitions="26,*">
+                            <Border Width="26" Height="26" CornerRadius="13"
+                                    Background="{Binding Stage2Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToSoftBackground}}"
+                                    BorderBrush="{Binding Stage2Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                    BorderThickness="1.5">
+                                <TextBlock Text="2" FontSize="12" FontWeight="Bold"
+                                           Foreground="{Binding Stage2Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Grid.Row="1" Width="2" MinHeight="18" Margin="0,4"
+                                    HorizontalAlignment="Center"
+                                    Background="{DynamicResource SemiColorBorder}" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,2,0,14">
+                            <TextBlock Text="{Binding Loc[Inspector.Stage2]}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding Stage2Detail}" Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Stage 3 -->
+                    <Grid ColumnDefinitions="32,*" ColumnSpacing="12">
+                        <Grid Grid.Column="0" RowDefinitions="26,*">
+                            <Border Width="26" Height="26" CornerRadius="13"
+                                    Background="{Binding Stage3Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToSoftBackground}}"
+                                    BorderBrush="{Binding Stage3Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                    BorderThickness="1.5">
+                                <TextBlock Text="3" FontSize="12" FontWeight="Bold"
+                                           Foreground="{Binding Stage3Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Grid.Row="1" Width="2" MinHeight="18" Margin="0,4"
+                                    HorizontalAlignment="Center"
+                                    Background="{DynamicResource SemiColorBorder}" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,2,0,14">
+                            <TextBlock Text="{Binding Loc[Inspector.Stage3]}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding Stage3Detail}" Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Stage 4 -->
+                    <Grid ColumnDefinitions="32,*" ColumnSpacing="12">
+                        <Grid Grid.Column="0" RowDefinitions="26,*">
+                            <Border Width="26" Height="26" CornerRadius="13"
+                                    Background="{Binding Stage4Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToSoftBackground}}"
+                                    BorderBrush="{Binding Stage4Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                    BorderThickness="1.5">
+                                <TextBlock Text="4" FontSize="12" FontWeight="Bold"
+                                           Foreground="{Binding Stage4Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Grid.Row="1" Width="2" MinHeight="18" Margin="0,4"
+                                    HorizontalAlignment="Center"
+                                    Background="{DynamicResource SemiColorBorder}" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,2,0,14">
+                            <TextBlock Text="{Binding Loc[Inspector.Stage4]}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding Stage4Detail}" Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Stage 5 -->
+                    <Grid ColumnDefinitions="32,*" ColumnSpacing="12">
+                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13"
+                                VerticalAlignment="Top"
+                                Background="{Binding Stage5Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToSoftBackground}}"
+                                BorderBrush="{Binding Stage5Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                BorderThickness="1.5">
+                            <TextBlock Text="5" FontSize="12" FontWeight="Bold"
+                                       Foreground="{Binding Stage5Type, Converter={x:Static conv:WaipConverters.TimelineItemTypeToBrush}}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,2,0,0">
+                            <TextBlock Text="{Binding Loc[Inspector.Stage5]}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding Stage5Detail}" Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
             </Border>
 
             <!-- Structured u:Descriptions Telemetry -->

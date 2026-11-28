@@ -5,7 +5,6 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Net.Codecrete.QrCodeGenerator;
 using Ursa.Controls;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
@@ -39,10 +38,20 @@ public sealed partial class DetectedPresetItemViewModel : ObservableObject
 /// </summary>
 public sealed partial class OnboardingViewModel : ObservableObject
 {
+    private static readonly SolidColorBrush StepCompletedBrush = new(Color.Parse("#10B981"));
+    private static readonly SolidColorBrush StepActiveBrush = new(Color.Parse("#2563EB"));
+    private static readonly SolidColorBrush StepPendingFillBrush = new(Color.Parse("#1A64748B"));
+    private static readonly SolidColorBrush StepPendingBorderBrush = new(Color.Parse("#5564748B"));
+    private static readonly SolidColorBrush StepPendingTextBrush = new(Color.Parse("#64748B"));
+    private static readonly SolidColorBrush StepConnectorInactiveBrush = new(Color.Parse("#4064748B"));
+    private static readonly SolidColorBrush StepWhiteBrush = new(Color.Parse("#FFFFFF"));
+
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly Func<Task> _onCompleted;
+    private readonly Func<string, Geometry?> _qrGeometryBuilder;
+    private readonly Func<Action, Task> _dispatchToUi;
 
     private CancellationTokenSource? _authCts;
     private UiAuthChallengeResponder? _challengeResponder;
@@ -53,12 +62,16 @@ public sealed partial class OnboardingViewModel : ObservableObject
         IAppController controller,
         IPlatformUiHost platformHost,
         UiToastService toastService,
-        Func<Task> onCompleted)
+        Func<Task> onCompleted,
+        Func<string, Geometry?>? qrGeometryBuilder = null,
+        Func<Action, Task>? dispatchToUi = null)
     {
         _controller = controller;
         _platformHost = platformHost;
         _toastService = toastService;
         _onCompleted = onCompleted;
+        _qrGeometryBuilder = qrGeometryBuilder ?? QrCodeVectorBuilder.BuildGeometry;
+        _dispatchToUi = dispatchToUi ?? (static action => Dispatcher.UIThread.InvokeAsync(action).GetTask());
 
         // Platform-adaptive default: Android defaults to Steam Guard Push/Code, Windows defaults to QR scan
         _useQrAuth = platformHost.PlatformKind != PlatformKind.Android;
@@ -69,6 +82,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
             OnPropertyChanged(nameof(SignedInSummaryText));
             OnPropertyChanged(nameof(AndroidUsageBadgeText));
             OnPropertyChanged(nameof(AndroidNotifBadgeText));
+            OnPropertyChanged(nameof(QrStatusCaption));
+            OnPropertyChanged(nameof(QrActionButtonText));
         };
     }
 
@@ -82,6 +97,24 @@ public sealed partial class OnboardingViewModel : ObservableObject
     public bool IsStep1 => CurrentStep == 1;
     public bool IsStep2 => CurrentStep == 2;
     public bool IsStep3 => CurrentStep == 3;
+
+    // Purpose-built horizontal 3-step progress indicator bindings (zero u:Timeline / zero 0001-01-01 timestamps)
+    public bool IsStep1Completed => CurrentStep > 1;
+    public bool IsStep2Completed => CurrentStep > 2;
+    public IBrush Step1BadgeBackground => CurrentStep > 1 ? StepCompletedBrush : StepActiveBrush;
+    public IBrush Step1BadgeBorder => CurrentStep > 1 ? StepCompletedBrush : StepActiveBrush;
+    public IBrush Step1BadgeForeground => StepWhiteBrush;
+
+    public IBrush Step2BadgeBackground => CurrentStep > 2 ? StepCompletedBrush : CurrentStep == 2 ? StepActiveBrush : StepPendingFillBrush;
+    public IBrush Step2BadgeBorder => CurrentStep > 2 ? StepCompletedBrush : CurrentStep == 2 ? StepActiveBrush : StepPendingBorderBrush;
+    public IBrush Step2BadgeForeground => CurrentStep >= 2 ? StepWhiteBrush : StepPendingTextBrush;
+
+    public IBrush Step3BadgeBackground => CurrentStep == 3 ? StepActiveBrush : StepPendingFillBrush;
+    public IBrush Step3BadgeBorder => CurrentStep == 3 ? StepActiveBrush : StepPendingBorderBrush;
+    public IBrush Step3BadgeForeground => CurrentStep == 3 ? StepWhiteBrush : StepPendingTextBrush;
+
+    public IBrush Connector1To2Brush => CurrentStep >= 2 ? StepCompletedBrush : StepConnectorInactiveBrush;
+    public IBrush Connector2To3Brush => CurrentStep >= 3 ? StepCompletedBrush : StepConnectorInactiveBrush;
 
     public TimelineItemType Step1TimelineType => CurrentStep > 1 ? TimelineItemType.Success : TimelineItemType.Ongoing;
     public TimelineItemType Step2TimelineType => CurrentStep > 2 ? TimelineItemType.Success : CurrentStep == 2 ? TimelineItemType.Ongoing : TimelineItemType.Default;
@@ -102,6 +135,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
 
     [ObservableProperty]
     private Geometry? _qrGeometry;
+
+    [ObservableProperty]
+    private string? _activeQrChallengeUrl;
 
     [ObservableProperty]
     private bool _isQrExpired;
@@ -129,6 +165,25 @@ public sealed partial class OnboardingViewModel : ObservableObject
 
     [ObservableProperty]
     private string _manualCodeFallback = string.Empty;
+
+    // QR viewport explicit visual state flags (replaces broken <u:Loading> content wrapper)
+    public bool HasQrCode => QrGeometry is not null;
+    public bool ShowQrLoadingState => IsAuthBusy && !HasQrCode && !IsQrExpired;
+    public bool ShowQrErrorState => !IsAuthBusy && !HasQrCode && !IsQrExpired && !string.IsNullOrWhiteSpace(AuthErrorMessage);
+    public bool ShowQrPlaceholderState => !IsAuthBusy && !HasQrCode && !IsQrExpired && string.IsNullOrWhiteSpace(AuthErrorMessage);
+    public bool ShowTopErrorBanner => !string.IsNullOrWhiteSpace(AuthErrorMessage) && !(UseQrAuth && ShowQrErrorState);
+
+    public string QrStatusCaption => ShowQrLoadingState
+        ? Loc["Onboarding.Auth.QrLoading"]
+        : HasQrCode
+            ? Loc["Onboarding.Auth.QrReadyStatus"]
+            : Loc["Onboarding.Auth.QrRotating"];
+
+    public string QrActionButtonText => HasQrCode
+        ? Loc["Onboarding.Auth.RefreshQr"]
+        : !string.IsNullOrWhiteSpace(AuthErrorMessage)
+            ? Loc["Onboarding.Auth.RetryQr"]
+            : Loc["Onboarding.Auth.StartQr"];
 
     // Step 2: Detected presets
     public ObservableCollection<DetectedPresetItemViewModel> DetectedPresets { get; } = [];
@@ -170,10 +225,29 @@ public sealed partial class OnboardingViewModel : ObservableObject
         OnPropertyChanged(nameof(IsStep1));
         OnPropertyChanged(nameof(IsStep2));
         OnPropertyChanged(nameof(IsStep3));
+        OnPropertyChanged(nameof(IsStep1Completed));
+        OnPropertyChanged(nameof(IsStep2Completed));
+        OnPropertyChanged(nameof(Step1BadgeBackground));
+        OnPropertyChanged(nameof(Step1BadgeBorder));
+        OnPropertyChanged(nameof(Step1BadgeForeground));
+        OnPropertyChanged(nameof(Step2BadgeBackground));
+        OnPropertyChanged(nameof(Step2BadgeBorder));
+        OnPropertyChanged(nameof(Step2BadgeForeground));
+        OnPropertyChanged(nameof(Step3BadgeBackground));
+        OnPropertyChanged(nameof(Step3BadgeBorder));
+        OnPropertyChanged(nameof(Step3BadgeForeground));
+        OnPropertyChanged(nameof(Connector1To2Brush));
+        OnPropertyChanged(nameof(Connector2To3Brush));
         OnPropertyChanged(nameof(Step1TimelineType));
         OnPropertyChanged(nameof(Step2TimelineType));
         OnPropertyChanged(nameof(Step3TimelineType));
     }
+
+    partial void OnUseQrAuthChanged(bool value) => RaiseQrVisualStateChanged();
+    partial void OnIsAuthBusyChanged(bool value) => RaiseQrVisualStateChanged();
+    partial void OnQrGeometryChanged(Geometry? value) => RaiseQrVisualStateChanged();
+    partial void OnIsQrExpiredChanged(bool value) => RaiseQrVisualStateChanged();
+    partial void OnAuthErrorMessageChanged(string? value) => RaiseQrVisualStateChanged();
 
     partial void OnSignedInAccountNameChanged(string? value)
         => OnPropertyChanged(nameof(SignedInSummaryText));
@@ -186,9 +260,15 @@ public sealed partial class OnboardingViewModel : ObservableObject
 
     public async Task InitializeAsync(int startAtStep = 1, CancellationToken ct = default)
     {
-        CurrentStep = Math.Clamp(startAtStep, 1, 3);
-        AuthErrorMessage = null;
-        IsQrExpired = false;
+        int clampedStep = Math.Clamp(startAtStep, 1, 3);
+        bool keepExistingQrFlow = clampedStep == 1 && CurrentStep == 1 && UseQrAuth && (_authCts is not null || HasQrCode);
+
+        CurrentStep = clampedStep;
+        if (!keepExistingQrFlow)
+        {
+            AuthErrorMessage = null;
+            IsQrExpired = false;
+        }
 
         try
         {
@@ -207,9 +287,14 @@ public sealed partial class OnboardingViewModel : ObservableObject
                 await RefreshAndroidPermissionsAsync(ct);
 
             if (CurrentStep == 1 && !IsSignedIn && UseQrAuth)
-                await StartQrLoginAsync();
+            {
+                if (!keepExistingQrFlow)
+                    await StartQrLoginAsync();
+            }
             else if (CurrentStep == 2)
+            {
                 await ScanDetectedPresetsAsync(ct);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -241,6 +326,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [RelayCommand]
     private void SelectQrAuthMode()
     {
+        if (UseQrAuth && (HasQrCode || IsAuthBusy))
+            return;
+
         CancelActiveAuth();
         UseQrAuth = true;
         AuthErrorMessage = null;
@@ -251,6 +339,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [RelayCommand]
     private void SelectCredentialAuthMode()
     {
+        if (!UseQrAuth)
+            return;
+
         CancelActiveAuth();
         UseQrAuth = false;
         AuthErrorMessage = null;
@@ -263,17 +354,26 @@ public sealed partial class OnboardingViewModel : ObservableObject
         CancelActiveAuth();
         IsQrExpired = false;
         AuthErrorMessage = null;
+        ActiveQrChallengeUrl = null;
         QrGeometry = null;
         IsAuthBusy = true;
 
-        _authCts = new CancellationTokenSource();
-        CancellationToken ct = _authCts.Token;
+        var currentCts = new CancellationTokenSource();
+        _authCts = currentCts;
+        CancellationToken ct = currentCts.Token;
 
         try
         {
             await foreach (UiAuthProgress progress in _controller.StartQrLoginAsync(ct))
             {
-                await Dispatcher.UIThread.InvokeAsync(() => HandleAuthProgress(progress));
+                if (ct.IsCancellationRequested || !ReferenceEquals(_authCts, currentCts))
+                    break;
+
+                await _dispatchToUi(() =>
+                {
+                    if (ReferenceEquals(_authCts, currentCts))
+                        HandleAuthProgress(progress);
+                });
             }
         }
         catch (OperationCanceledException)
@@ -281,11 +381,24 @@ public sealed partial class OnboardingViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            AuthErrorMessage = ex.Message;
+            if (ReferenceEquals(_authCts, currentCts))
+            {
+                await _dispatchToUi(() =>
+                {
+                    if (ReferenceEquals(_authCts, currentCts))
+                        AuthErrorMessage = FormatAuthError(ex.Message);
+                });
+            }
         }
         finally
         {
-            IsAuthBusy = false;
+            // Only clear shared state if no newer auth invocation has replaced _authCts!
+            if (ReferenceEquals(_authCts, currentCts))
+            {
+                _authCts = null;
+                currentCts.Dispose();
+                IsAuthBusy = false;
+            }
         }
     }
 
@@ -307,14 +420,18 @@ public sealed partial class OnboardingViewModel : ObservableObject
         PasswordInput = string.Empty;
         string username = UsernameInput.Trim();
 
-        _authCts = new CancellationTokenSource();
-        CancellationToken ct = _authCts.Token;
+        var currentCts = new CancellationTokenSource();
+        _authCts = currentCts;
+        CancellationToken ct = currentCts.Token;
 
         _challengeResponder = new UiAuthChallengeResponder(
             onCodeRequested: (kind, maskedHint, prevIncorrect) =>
             {
-                Dispatcher.UIThread.Post(() =>
+                _ = _dispatchToUi(() =>
                 {
+                    if (!ReferenceEquals(_authCts, currentCts))
+                        return;
+
                     IsWaitingForPush = false;
                     IsWaitingForCode = true;
                     PreviousCodeIncorrect = prevIncorrect;
@@ -325,8 +442,11 @@ public sealed partial class OnboardingViewModel : ObservableObject
             },
             onPushRequired: () =>
             {
-                Dispatcher.UIThread.Post(() =>
+                _ = _dispatchToUi(() =>
                 {
+                    if (!ReferenceEquals(_authCts, currentCts))
+                        return;
+
                     IsWaitingForCode = false;
                     IsWaitingForPush = true;
                 });
@@ -337,7 +457,14 @@ public sealed partial class OnboardingViewModel : ObservableObject
             await foreach (UiAuthProgress progress in _controller.StartCredentialLoginAsync(
                 username, passwordBuffer, _challengeResponder, ct))
             {
-                await Dispatcher.UIThread.InvokeAsync(() => HandleAuthProgress(progress));
+                if (ct.IsCancellationRequested || !ReferenceEquals(_authCts, currentCts))
+                    break;
+
+                await _dispatchToUi(() =>
+                {
+                    if (ReferenceEquals(_authCts, currentCts))
+                        HandleAuthProgress(progress);
+                });
             }
         }
         catch (OperationCanceledException)
@@ -345,14 +472,26 @@ public sealed partial class OnboardingViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            AuthErrorMessage = ex.Message;
+            if (ReferenceEquals(_authCts, currentCts))
+            {
+                await _dispatchToUi(() =>
+                {
+                    if (ReferenceEquals(_authCts, currentCts))
+                        AuthErrorMessage = FormatAuthError(ex.Message);
+                });
+            }
         }
         finally
         {
             Array.Clear(passwordBuffer, 0, passwordBuffer.Length);
-            IsAuthBusy = false;
-            IsWaitingForPush = false;
-            IsWaitingForCode = false;
+            if (ReferenceEquals(_authCts, currentCts))
+            {
+                _authCts = null;
+                currentCts.Dispose();
+                IsAuthBusy = false;
+                IsWaitingForPush = false;
+                IsWaitingForCode = false;
+            }
         }
     }
 
@@ -392,6 +531,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
     private void GoBackToStep1()
     {
         CurrentStep = 1;
+        if (!IsSignedIn && UseQrAuth && !HasQrCode && !IsAuthBusy)
+            _ = StartQrLoginAsync();
     }
 
     [RelayCommand]
@@ -471,15 +612,17 @@ public sealed partial class OnboardingViewModel : ObservableObject
             case UiAuthProgress.QrCodeReady qr:
                 IsAuthBusy = false;
                 IsQrExpired = false;
+                AuthErrorMessage = null;
                 try
                 {
-                    // [P1-6] Vector QR code via Net.Codecrete.QrCodeGenerator -> Geometry.Parse(qr.ToGraphicsPath(0))
-                    QrCode code = QrCode.EncodeText(qr.ChallengeUrl, QrCode.Ecc.Medium);
-                    string pathData = code.ToGraphicsPath(border: 0);
-                    QrGeometry = Geometry.Parse(pathData);
+                    ActiveQrChallengeUrl = qr.ChallengeUrl;
+                    QrGeometry = _qrGeometryBuilder(qr.ChallengeUrl);
+                    if (QrGeometry is null)
+                        AuthErrorMessage = FormatAuthError("QR_RENDER_EMPTY");
                 }
                 catch (Exception ex)
                 {
+                    QrGeometry = null;
                     AuthErrorMessage = ex.Message;
                 }
                 break;
@@ -517,11 +660,44 @@ public sealed partial class OnboardingViewModel : ObservableObject
                 IsWaitingForPush = false;
                 IsWaitingForCode = false;
                 if (UseQrAuth && failed.IsExpiredOrCancelled)
+                {
                     IsQrExpired = true;
+                }
                 else
-                    AuthErrorMessage = failed.ErrorCode;
+                {
+                    if (UseQrAuth)
+                        QrGeometry = null;
+                    AuthErrorMessage = FormatAuthError(failed.ErrorCode);
+                }
                 break;
         }
+    }
+
+    private string FormatAuthError(string? errorCode)
+    {
+        if (string.IsNullOrWhiteSpace(errorCode))
+            return Loc["Onboarding.Auth.Error.StartFailed"];
+
+        return errorCode switch
+        {
+            "STEAM_CONNECT_FAILED" => Loc["Onboarding.Auth.Error.ConnectFailed"],
+            "QR_AUTH_START_FAILED" or "CRED_AUTH_START_FAILED" => Loc["Onboarding.Auth.Error.StartFailed"],
+            "AUTH_POLL_ERROR" => Loc["Onboarding.Auth.Error.PollFailed"],
+            "RATE_LIMITED" => Loc["Onboarding.Auth.Error.RateLimited"],
+            "INVALID_PASSWORD" or "INVALID_CREDENTIALS_INPUT" => Loc["Onboarding.Auth.Error.InvalidPassword"],
+            _ => Loc.Format("Onboarding.Auth.Error.Generic", errorCode)
+        };
+    }
+
+    private void RaiseQrVisualStateChanged()
+    {
+        OnPropertyChanged(nameof(HasQrCode));
+        OnPropertyChanged(nameof(ShowQrLoadingState));
+        OnPropertyChanged(nameof(ShowQrErrorState));
+        OnPropertyChanged(nameof(ShowQrPlaceholderState));
+        OnPropertyChanged(nameof(ShowTopErrorBanner));
+        OnPropertyChanged(nameof(QrStatusCaption));
+        OnPropertyChanged(nameof(QrActionButtonText));
     }
 
     private async Task ScanDetectedPresetsAsync(CancellationToken ct = default)

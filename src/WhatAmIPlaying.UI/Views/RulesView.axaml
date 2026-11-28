@@ -102,7 +102,7 @@
                                  Text="{Binding AppSearchText, Mode=TwoWay}" />
                     </Grid>
 
-                    <u:Loading IsLoading="{Binding IsLoading}">
+                    <u:LoadingContainer IsLoading="{Binding IsLoading}">
                         <u:SelectionList ItemsSource="{Binding FilteredApps}">
                             <u:SelectionList.ItemTemplate>
                                 <DataTemplate x:DataType="vm:SelectableAppItemViewModel">
@@ -137,7 +137,7 @@
                                 </DataTemplate>
                             </u:SelectionList.ItemTemplate>
                         </u:SelectionList>
-                    </u:Loading>
+                    </u:LoadingContainer>
                 </StackPanel>
             </Border>
         </StackPanel>

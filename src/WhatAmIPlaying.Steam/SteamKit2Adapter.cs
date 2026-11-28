@@ -172,6 +172,16 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
                 {
                     // Caller cancelled enumeration; ReadAllAsync(ct) propagates cancellation.
                 }
+                catch (Exception) when (ct.IsCancellationRequested)
+                {
+                    // Ephemeral CM disconnect during caller cancellation can fault in-flight AsyncJob; suppress noise.
+                }
+                catch (Exception) when (expiryToken.IsCancellationRequested)
+                {
+                    _diagnostics?.Record(DiagnosticLevel.Info, "Auth", "QR_AUTH_EXPIRED",
+                        "QR authentication session expired after 180s.");
+                    progressChannel.Writer.TryWrite(new AuthProgress.Failed("QR_EXPIRED", IsExpiredOrCancelled: true));
+                }
                 catch (AuthenticationException authEx)
                 {
                     _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_POLL_REJECTED",
@@ -349,6 +359,10 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     // Caller cancelled enumeration; ReadAllAsync(ct) propagates cancellation.
+                }
+                catch (Exception) when (ct.IsCancellationRequested)
+                {
+                    // Ephemeral CM disconnect during caller cancellation can fault in-flight AsyncJob; suppress noise.
                 }
                 catch (AuthenticationException authEx)
                 {
