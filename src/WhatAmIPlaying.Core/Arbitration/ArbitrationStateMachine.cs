@@ -385,55 +385,57 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
                 actions.Add(OutboxAction.SetPersona(online: false));
             }
 
-            if (!_isConnected || _state == ArbitrationStateKind.Disconnected)
-                return;
-
-            // [P1-1] Classify with modIdEchoVerified gate
-            bool verifiedForExternal = _modIdEchoVerified && !_isFallbackMode;
-            DecodedPeerGameId decoded = ModIdCodec.Classify(
-                persona.GameId,
-                persona.GamePlayedAppId,
-                _platform,
-                _deviceTag,
-                modIdEchoVerified: verifiedForExternal);
-
-            // [P1-2] Update 3rd latch: _observedRealSteamApp (BYPASSES 2.5s grace!)
-            bool isRealSteamGame = decoded.Classification == PeerGameIdClassification.RealSteamApp;
-            _observedRealSteamApp = isRealSteamGame;
-            if (isRealSteamGame)
+            if (_isConnected && _state != ArbitrationStateKind.Disconnected)
             {
-                if (persona.GamePlayedAppId != 0)
-                    _blockingRealSteamAppId = persona.GamePlayedAppId;
+                // [P1-1] Classify with modIdEchoVerified gate
+                bool verifiedForExternal = _modIdEchoVerified && !_isFallbackMode;
+                DecodedPeerGameId decoded = ModIdCodec.Classify(
+                    persona.GameId,
+                    persona.GamePlayedAppId,
+                    _platform,
+                    _deviceTag,
+                    modIdEchoVerified: verifiedForExternal);
+
+                // [P1-2] Update 3rd latch: _observedRealSteamApp (BYPASSES 2.5s grace!)
+                bool isRealSteamGame = decoded.Classification == PeerGameIdClassification.RealSteamApp;
+                _observedRealSteamApp = isRealSteamGame;
+                if (isRealSteamGame)
+                {
+                    if (persona.GamePlayedAppId != 0)
+                        _blockingRealSteamAppId = persona.GamePlayedAppId;
+                    else
+                        _blockingRealSteamAppId = (uint)(persona.GameId & 0x00FF_FFFFUL);
+
+                    EvaluateRealGameLatchesLocked(actions, "OWN_PERSONA_REAL_STEAM_APP");
+                }
                 else
-                    _blockingRealSteamAppId = (uint)(persona.GameId & 0x00FF_FFFFUL);
+                {
+                    if (_state == ArbitrationStateKind.YieldedRealGame)
+                    {
+                        EvaluateRealGameLatchesLocked(actions, "OWN_PERSONA_REAL_GAME_CLEARED");
+                    }
 
-                EvaluateRealGameLatchesLocked(actions, "OWN_PERSONA_REAL_STEAM_APP");
-                return;
-            }
+                    // Only process shortcut/peer persona when not blocked in YieldedRealGame
+                    if (_state != ArbitrationStateKind.YieldedRealGame)
+                    {
+                        bool isEmptyPresence = persona.GameId == 0 && string.IsNullOrEmpty(persona.GameName);
 
-            if (_state == ArbitrationStateKind.YieldedRealGame)
-            {
-                EvaluateRealGameLatchesLocked(actions, "OWN_PERSONA_REAL_GAME_CLEARED");
-                // Fall through if we just exited YieldedRealGame -> Idle so peer echo in same packet is handled!
-                if (_state == ArbitrationStateKind.YieldedRealGame)
-                    return;
-            }
+                        switch (_state)
+                        {
+                            case ArbitrationStateKind.Idle:
+                                HandleOwnPersonaInIdleLocked(persona, decoded, isEmptyPresence, prevPersona, actions, out tagCollision);
+                                break;
 
-            bool isEmptyPresence = persona.GameId == 0 && string.IsNullOrEmpty(persona.GameName);
+                            case ArbitrationStateKind.ActiveOwner:
+                                HandleOwnPersonaInActiveOwnerLocked(persona, decoded, isEmptyPresence, actions);
+                                break;
 
-            switch (_state)
-            {
-                case ArbitrationStateKind.Idle:
-                    HandleOwnPersonaInIdleLocked(persona, decoded, isEmptyPresence, prevPersona, actions, out tagCollision);
-                    break;
-
-                case ArbitrationStateKind.ActiveOwner:
-                    HandleOwnPersonaInActiveOwnerLocked(persona, decoded, isEmptyPresence, actions);
-                    break;
-
-                case ArbitrationStateKind.YieldedToPeer:
-                    HandleOwnPersonaInYieldedToPeerLocked(persona, decoded, isEmptyPresence);
-                    break;
+                            case ArbitrationStateKind.YieldedToPeer:
+                                HandleOwnPersonaInYieldedToPeerLocked(persona, decoded, isEmptyPresence);
+                                break;
+                        }
+                    }
+                }
             }
         }
         finally
@@ -583,7 +585,8 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
             }
 
             // Fallback Mode unclean self-ghost ([P0-2 / S07])
-            if ((_isFallbackMode || !_modIdEchoVerified)
+            if (decoded.Classification == PeerGameIdClassification.FallbackUnknown
+                && (_isFallbackMode || !_modIdEchoVerified)
                 && withinUncleanWindow
                 && _lastActiveSentSignature is { } sig
                 && string.Equals(persona.GameName, sig.Name, StringComparison.Ordinal))
@@ -660,8 +663,8 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
         bool matchesOwnSend = _hasDispatchedCurrentReport
                               && string.Equals(persona.GameName, _lastSentName, StringComparison.Ordinal)
                               && (decoded.Classification == PeerGameIdClassification.Self
-                                  || _isFallbackMode
-                                  || !_modIdEchoVerified);
+                                  || (decoded.Classification == PeerGameIdClassification.FallbackUnknown
+                                      && (_isFallbackMode || !_modIdEchoVerified)));
 
         if (matchesOwnSend)
         {

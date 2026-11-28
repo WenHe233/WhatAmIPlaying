@@ -90,7 +90,7 @@ public static partial class LogSanitizer
     private static partial Regex Ipv4Regex();
 
     [GeneratedRegex(
-        @"(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|::1\b|::ffff:(?:\d{1,3}\.){3}\d{1,3}",
+        @"::ffff:(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)\b|(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 50)]
     private static partial Regex Ipv6Regex();
@@ -114,8 +114,8 @@ public static partial class LogSanitizer
         s = SecretGistUrlRegex().Replace(s, "gist.github.com/[REDACTED_GIST]");
         s = HttpsUrlRegex().Replace(s, static m => IsAllowlistedPublicUrl(m.Value) ? m.Value : "https://[REDACTED_HOST]/...");
         s = SteamId64Regex().Replace(s, "[REDACTED_STEAMID]");
-        s = Ipv4Regex().Replace(s, "[REDACTED_IP]");
         s = Ipv6Regex().Replace(s, "[REDACTED_IP]");
+        s = Ipv4Regex().Replace(s, "[REDACTED_IP]");
         s = UserPathRegex().Replace(s, "[REDACTED_USER_PATH]");
         return s;
     }
