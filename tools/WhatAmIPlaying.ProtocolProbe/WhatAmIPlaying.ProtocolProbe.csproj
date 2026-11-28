@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>WhatAmIPlaying.ProtocolProbe</AssemblyName>
+    <RootNamespace>WhatAmIPlaying.ProtocolProbe</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\WhatAmIPlaying.Core\WhatAmIPlaying.Core.csproj" />
+    <ProjectReference Include="..\..\src\WhatAmIPlaying.Steam\WhatAmIPlaying.Steam.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Net.Codecrete.QrCodeGenerator" />
+  </ItemGroup>
+</Project>
