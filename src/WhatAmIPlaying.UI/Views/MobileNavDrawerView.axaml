@@ -1,0 +1,44 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             x:Class="WhatAmIPlaying.UI.Views.MobileNavDrawerView"
+             x:DataType="vm:MobileNavDrawerViewModel"
+             Padding="16">
+    <StackPanel Spacing="10">
+        <Button HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Command="{Binding SelectPresetsCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconApps}" />
+                <TextBlock Text="{Binding Loc[Nav.Presets]}" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+
+        <Button HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Command="{Binding SelectMusicCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconAudioWave}" />
+                <TextBlock Text="{Binding Loc[Nav.Music]}" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+
+        <Button HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Command="{Binding SelectSyncCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconCloudSync}" />
+                <TextBlock Text="{Binding Loc[Nav.Sync]}" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+
+        <Button HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Command="{Binding SelectSettingsCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconSetting}" />
+                <TextBlock Text="{Binding Loc[Nav.Settings]}" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+    </StackPanel>
+</UserControl>

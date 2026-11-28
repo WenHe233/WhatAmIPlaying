@@ -1,0 +1,335 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
+             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
+             x:Class="WhatAmIPlaying.UI.Views.OnboardingView"
+             x:DataType="vm:OnboardingViewModel">
+    <ScrollViewer Padding="20,24">
+        <StackPanel MaxWidth="680"
+                    HorizontalAlignment="Center"
+                    Spacing="18">
+
+            <!-- Brand Header -->
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="{Binding Loc[Onboarding.Title]}"
+                               Classes="WaipPageTitle" />
+                    <TextBlock Text="{Binding Loc[Onboarding.Subtitle]}"
+                               Classes="WaipCaption" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Theme="{DynamicResource BorderlessButton}"
+                        Content="{Binding Loc[Common.Skip]}"
+                        Command="{Binding SkipOnboardingCommand}"
+                        VerticalAlignment="Top" />
+            </Grid>
+
+            <!-- Horizontal 3-Step u:Timeline Header -->
+            <Border Classes="WaipCard" Padding="14,12">
+                <u:Timeline Mode="Left">
+                    <u:Timeline.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="3" />
+                        </ItemsPanelTemplate>
+                    </u:Timeline.ItemsPanel>
+                    <u:TimelineItem Header="{Binding Loc[Onboarding.Step1.Title]}"
+                                    Content="{Binding Loc[Onboarding.Step1.Desc]}"
+                                    Type="{Binding Step1TimelineType}" />
+                    <u:TimelineItem Header="{Binding Loc[Onboarding.Step2.Title]}"
+                                    Content="{Binding Loc[Onboarding.Step2.Desc]}"
+                                    Type="{Binding Step2TimelineType}" />
+                    <u:TimelineItem Header="{Binding Loc[Onboarding.Step3.Title]}"
+                                    Content="{Binding Loc[Onboarding.Step3.Desc]}"
+                                    Type="{Binding Step3TimelineType}" />
+                </u:Timeline>
+            </Border>
+
+            <!-- ==================== STEP 1: PLATFORM-ADAPTIVE STEAM AUTH ==================== -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsStep1}">
+                <StackPanel Spacing="16">
+                    <!-- Auth Mode Switcher -->
+                    <UniformGrid Columns="2" Margin="0,0,0,4">
+                        <ToggleButton Classes="WaipFilterChip"
+                                      HorizontalAlignment="Stretch"
+                                      HorizontalContentAlignment="Center"
+                                      Margin="0,0,6,0"
+                                      IsChecked="{Binding UseQrAuth, Mode=OneWay}"
+                                      Command="{Binding SelectQrAuthModeCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <PathIcon Width="16" Height="16" Data="{StaticResource WaipIconQrFrame}" />
+                                <TextBlock Text="{Binding Loc[Onboarding.Auth.QrTab]}" />
+                            </StackPanel>
+                        </ToggleButton>
+
+                        <ToggleButton Classes="WaipFilterChip"
+                                      HorizontalAlignment="Stretch"
+                                      HorizontalContentAlignment="Center"
+                                      Margin="6,0,0,0"
+                                      IsChecked="{Binding !UseQrAuth, Mode=OneWay}"
+                                      Command="{Binding SelectCredentialAuthModeCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <PathIcon Width="16" Height="16" Data="{StaticResource WaipIconGuardKey}" />
+                                <TextBlock Text="{Binding Loc[Onboarding.Auth.CredTab]}" />
+                            </StackPanel>
+                        </ToggleButton>
+                    </UniformGrid>
+
+                    <!-- Already Signed In Banner -->
+                    <u:Banner IsVisible="{Binding IsSignedIn}"
+                              Type="Success"
+                              Header="{Binding SignedInSummaryText}"
+                              CanClose="False" />
+
+                    <!-- Error Banner -->
+                    <u:Banner IsVisible="{Binding AuthErrorMessage, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                              Type="Error"
+                              Header="{Binding AuthErrorMessage}"
+                              CanClose="False" />
+
+                    <!-- QR Code Panel (Windows Primary) -->
+                    <StackPanel IsVisible="{Binding UseQrAuth}"
+                                Spacing="14"
+                                HorizontalAlignment="Center">
+                        <TextBlock Text="{Binding Loc[Onboarding.Auth.QrHint]}"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap" />
+
+                        <!-- Pure White Rounded Card with >= 16px Quiet Zone (Padding=20) -->
+                        <Panel HorizontalAlignment="Center">
+                            <Border Background="#FFFFFF"
+                                    CornerRadius="16"
+                                    Padding="20"
+                                    Width="248"
+                                    Height="248"
+                                    BorderBrush="{DynamicResource SemiColorBorder}"
+                                    BorderThickness="1">
+                                <u:Loading IsLoading="{Binding IsAuthBusy}">
+                                    <Viewbox Stretch="Uniform">
+                                        <Path Data="{Binding QrGeometry}"
+                                              Fill="#000000" />
+                                    </Viewbox>
+                                </u:Loading>
+                            </Border>
+
+                            <!-- QR Expiry Regenerate Mask -->
+                            <Border IsVisible="{Binding IsQrExpired}"
+                                    Background="#E60F172A"
+                                    CornerRadius="16"
+                                    Padding="16"
+                                    Width="248"
+                                    Height="248">
+                                <StackPanel VerticalAlignment="Center" Spacing="12">
+                                    <u:Banner Type="Warning"
+                                              Header="{Binding Loc[Onboarding.Auth.QrExpiredTitle]}"
+                                              Content="{Binding Loc[Onboarding.Auth.QrExpiredBody]}"
+                                              CanClose="False" />
+                                    <Button Classes="Primary"
+                                            HorizontalAlignment="Center"
+                                            Content="{Binding Loc[Onboarding.Auth.RegenerateQr]}"
+                                            Command="{Binding StartQrLoginCommand}" />
+                                </StackPanel>
+                            </Border>
+                        </Panel>
+
+                        <TextBlock Text="{Binding Loc[Onboarding.Auth.QrRotating]}"
+                                   Classes="WaipCaption"
+                                   TextAlignment="Center" />
+
+                        <Button HorizontalAlignment="Center"
+                                Content="{Binding Loc[Onboarding.Auth.StartQr]}"
+                                Command="{Binding StartQrLoginCommand}" />
+                    </StackPanel>
+
+                    <!-- Credential + Steam Guard Push + 5-Char u:PinCode Panel (Android Primary) -->
+                    <StackPanel IsVisible="{Binding !UseQrAuth}" Spacing="14">
+                        <u:Form LabelPosition="Top">
+                            <TextBox u:FormItem.Label="{Binding Loc[Onboarding.Auth.Username]}"
+                                     Text="{Binding UsernameInput, Mode=TwoWay}"
+                                     IsEnabled="{Binding !IsAuthBusy}" />
+                            <TextBox u:FormItem.Label="{Binding Loc[Onboarding.Auth.Password]}"
+                                     Classes="RevealPassword"
+                                     PasswordChar="•"
+                                     Text="{Binding PasswordInput, Mode=TwoWay}"
+                                     IsEnabled="{Binding !IsAuthBusy}" />
+                        </u:Form>
+
+                        <Button Classes="Primary"
+                                HorizontalAlignment="Stretch"
+                                Content="{Binding Loc[Onboarding.Auth.SignIn]}"
+                                Command="{Binding StartCredentialLoginCommand}"
+                                IsEnabled="{Binding !IsAuthBusy}" />
+
+                        <!-- Waiting for Steam Mobile Push Confirmation -->
+                        <u:Banner IsVisible="{Binding IsWaitingForPush}"
+                                  Type="Information"
+                                  Header="{Binding Loc[Onboarding.Auth.CredTab]}"
+                                  Content="{Binding Loc[Onboarding.Auth.PushWaiting]}"
+                                  CanClose="False" />
+
+                        <!-- 5-Char Steam Guard TOTP / Email Responder using u:PinCode -->
+                        <Border Classes="WaipSubtleCard"
+                                IsVisible="{Binding IsWaitingForCode}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="{Binding CodePromptText}"
+                                           FontWeight="SemiBold"
+                                           TextWrapping="Wrap" />
+
+                                <u:Banner IsVisible="{Binding PreviousCodeIncorrect}"
+                                          Type="Error"
+                                          Header="{Binding Loc[Onboarding.Auth.CodeIncorrect]}"
+                                          CanClose="False" />
+
+                                <u:PinCode x:Name="SteamGuardPinCode"
+                                           Count="5"
+                                           Mode="Letter, Digit"
+                                           HorizontalAlignment="Center"
+                                           Complete="OnPinCodeCompleted" />
+
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox Watermark="5-char code"
+                                             Text="{Binding ManualCodeFallback, Mode=TwoWay}"
+                                             MaxLength="5" />
+                                    <Button Grid.Column="1"
+                                            Classes="Primary"
+                                            Content="{Binding Loc[Onboarding.Auth.SubmitCode]}"
+                                            Command="{Binding SubmitManualCodeCommand}" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <Button Grid.Column="1"
+                                Classes="Primary"
+                                Content="{Binding Loc[Common.Next]}"
+                                Command="{Binding GoToStep2Command}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== STEP 2: AUTO-DETECTED PRESETS ==================== -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsStep2}">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="{Binding DetectedSummaryText}"
+                               FontWeight="Medium"
+                               TextWrapping="Wrap" />
+
+                    <u:Loading IsLoading="{Binding IsScanningPresets}">
+                        <ItemsControl ItemsSource="{Binding DetectedPresets}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DetectedPresetItemViewModel">
+                                    <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                <TextBlock Text="{Binding LocalizedName}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding TargetPlatformId}" Classes="WaipCaption WaipMono" />
+                                            </StackPanel>
+                                            <Border Grid.Column="2" Classes="WaipTag" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Category}" FontSize="11" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </u:Loading>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Button Content="{Binding Loc[Common.Back]}"
+                                Command="{Binding GoBackToStep1Command}" />
+                        <Button Grid.Column="2"
+                                Classes="Primary"
+                                Content="{Binding Loc[Common.Next]}"
+                                Command="{Binding GoToStep3Command}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== STEP 3: MINIMUM VIABLE ACTIVATION ==================== -->
+            <Border Classes="WaipCard" IsVisible="{Binding IsStep3}">
+                <StackPanel Spacing="16">
+
+                    <!-- Windows Minimal Activation -->
+                    <StackPanel IsVisible="{Binding IsWindows}" Spacing="12">
+                        <Border Classes="WaipSubtleCard">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock Text="{Binding Loc[Onboarding.Step3.WinAutoStart]}"
+                                           VerticalAlignment="Center"
+                                           TextWrapping="Wrap" />
+                                <ToggleSwitch Grid.Column="1"
+                                              IsChecked="{Binding WindowsAutoStartEnabled, Mode=TwoWay}" />
+                            </Grid>
+                        </Border>
+
+                        <u:Banner IsVisible="{Binding HasWindowsTaskManagerNote}"
+                                  Type="Warning"
+                                  Header="{Binding WindowsTaskManagerNote}"
+                                  CanClose="False" />
+                    </StackPanel>
+
+                    <!-- Android Minimal Permissions + Restricted Settings 4-Step Card -->
+                    <StackPanel IsVisible="{Binding IsAndroid}" Spacing="12">
+                        <Border Classes="WaipSubtleCard">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Spacing="4">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidUsageTitle]}" FontWeight="SemiBold" />
+                                        <u:Badge Header="{Binding AndroidUsageBadgeText}" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidUsageDesc]}" Classes="WaipCaption" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Content="{Binding Loc[Onboarding.Step3.GrantNow]}"
+                                        Command="{Binding RequestAndroidUsageAccessCommand}" />
+                            </Grid>
+                        </Border>
+
+                        <Border Classes="WaipSubtleCard">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Spacing="4">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidNotifTitle]}" FontWeight="SemiBold" />
+                                        <u:Badge Header="{Binding AndroidNotifBadgeText}" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidNotifDesc]}" Classes="WaipCaption" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Content="{Binding Loc[Onboarding.Step3.GrantNow]}"
+                                        Command="{Binding RequestAndroidNotificationsCommand}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Android 13-16 Restricted Settings 4-Step Helper Card -->
+                        <Expander Header="{Binding Loc[Onboarding.Step3.RestrictedTitle]}"
+                                  IsExpanded="True">
+                            <StackPanel Spacing="8" Margin="4,8,4,4">
+                                <TextBlock Text="{Binding Loc[Onboarding.Step3.RestrictedStep1]}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Loc[Onboarding.Step3.RestrictedStep2]}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Loc[Onboarding.Step3.RestrictedStep3]}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Loc[Onboarding.Step3.RestrictedStep4]}" TextWrapping="Wrap" />
+                                <Button Content="{Binding Loc[Onboarding.Step3.OpenAppDetails]}"
+                                        Command="{Binding OpenAndroidAppDetailsCommand}"
+                                        HorizontalAlignment="Left"
+                                        Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Button Content="{Binding Loc[Common.Back]}"
+                                Command="{Binding GoBackToStep2Command}" />
+                        <Button Grid.Column="2"
+                                Classes="Primary"
+                                Content="{Binding Loc[Common.Finish]}"
+                                Command="{Binding FinishOnboardingCommand}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
