@@ -12,7 +12,8 @@ public enum RegexValidationError : byte
 }
 
 /// <summary>
-/// Linear-time ReDoS-immune regex compiler backed by .NET RegexOptions.NonBacktracking + 15ms timeout.
+/// Linear-time ReDoS-immune regex compiler backed by .NET RegexOptions.NonBacktracking + 50ms timeout
+/// (&gt;3x Windows 15.625ms Environment.TickCount quantum to prevent spurious timeout false positives).
 /// Enforces pattern length &lt;= 256 and capture group count &lt;= 5.
 /// </summary>
 public sealed class SafeRegexCompiler
@@ -20,7 +21,7 @@ public sealed class SafeRegexCompiler
     public const int MaxPatternLength = 256;
     public const int MaxCaptureGroups = 5;
     public const int MaxInputLength = 512;
-    public static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(15);
+    public static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
 
     private readonly Lock _cacheLock = new();
     private readonly Dictionary<(string Pattern, bool IgnoreCase), Regex> _cache = new();

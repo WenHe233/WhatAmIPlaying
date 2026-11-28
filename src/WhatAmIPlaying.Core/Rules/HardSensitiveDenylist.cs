@@ -132,13 +132,13 @@ public static partial class HardSensitiveDenylist
     [GeneratedRegex(
         @"(^|\.)(bank|banking|wallet\w*|s?pay|alipay|brokerage|authenticator|keychain|passman|password)(\.|$)",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 15)]
+        matchTimeoutMilliseconds: 50)]
     private static partial Regex AndroidSensitivePackageHeuristicRegex();
 
     [GeneratedRegex(
         @"(incognito|inprivate|private\s+browsing|无痕|隐私|無痕|隱私瀏覽|隐身|小号窗口|シークレット|プライベート|시크릿|사생활\s*보호|navigation\s+privée|incógnito|инкогнито|privatmodus|webmail|gmail|outlook|proton\s*mail|netbank|网银|网上银行|支付宝|微信支付|mychart|patient\s+portal|1password|bitwarden|keepass)",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 15)]
+        matchTimeoutMilliseconds: 50)]
     private static partial Regex UniversalSensitiveTitleRegex();
 
     public static bool IsBlockedApp(PlatformKind platform, string? platformId)
