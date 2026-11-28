@@ -1,0 +1,11 @@
+WhatAmIPlaying（在玩啥）是一款 100% 开源、免启动官方 Steam 客户端的跨端状态同步工具，可将白名单手游、应用或正在播放的音乐实时展示为 Steam 好友可见的「正在玩非 Steam 游戏：{自定义文案}」。
+
+核心特性：
+• 纯无服务器、无局域网双端仲裁：基于每设备恒定 64-bit game_id 与 5 状态被动让权状态机，Windows 与 Android 跨网络协同零横跳、零脑裂；切歌或跨层级切换全程不改 game_id，彻底告别好友弹窗轰炸。
+• 极致省电的息屏策略：默认息屏 60 秒后干净清空并断开 Steam 连接（夜间 ~0% 耗电，解锁瞬时恢复）；如需「锁屏持续同步听歌」可按需开启，并提供 Doze 防重连风暴保护。
+• 手游体验深度打磨：支持分屏多任务持续保活、全屏切出回消息 20 秒速切暂挂、来电/拨号界面 45 秒暂挂（零 READ_PHONE_STATE 权限），以及正版 Steam 游戏启动瞬间自动退避。
+• 隐私与安全优先：默认采用 PassiveOnly 模式（严守 Steam 隐身状态）；凭据与同步密钥统一存放于硬件级 AndroidKeyStore AES-256-GCM 保险库并排除云备份与换机迁移；不可覆写的敏感应用硬屏蔽名单保护银行、支付、密码管理器与 2FA 令牌；音乐联动通知监听严格空回调，绝不读取聊天与验证码。
+• 端到端加密配置同步：支持 HTTPS WebDAV 与 GitHub Secret Gist 三方合并同步，并可选纯本地 AES-256-GCM + PBKDF2-SHA256 客户端加密。
+• 100% 自由开源依赖：零 Google Play Services、零 Firebase、零统计追踪器，原生支持 Android 15/16 16 KB 内存页对齐与无 QUERY_ALL_PACKAGES 权限。
+
+兼容性提示：支持 Android 8.0–16（arm64-v8a / x86_64）。推荐使用 Obtainium 或 IzzyOnDroid 安装以自动绕过 Android 13–16 受限设置。不支持已移除 Android APK 支持的 HarmonyOS NEXT。

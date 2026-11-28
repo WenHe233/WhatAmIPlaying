@@ -1,0 +1,11 @@
+WhatAmIPlaying is a 100% open-source, cross-platform presence sync companion for Windows and Android. Without launching the official Steam client, it reports your allowlisted mobile games, apps, or currently playing music to your Steam friends as "In non-Steam game: {custom text}".
+
+Key Features:
+• Serverless, Zero-LAN Cross-Device Arbitration: Uses a constant per-device 64-bit shortcut game_id and a 5-state passive-yield state machine so Windows and Android coordinate cleanly across any network without flapping or split-brain—and track or tier switches never spam friends with duplicate launch toasts.
+• Battery-First Screen-Off Standby: Cleanly clears status and disconnects from Steam 60 seconds after screen-off by default (~0% overnight battery drain, <800 ms reconnect on unlock). Optional screen-off music continuity is available with battery-exemption gating and Doze reconnect-storm protection.
+• Real Mobile Gaming Polish: Decoupled multi-resume split-screen persistence, 20-second quick-reply hold, 45-second incoming call hold (zero READ_PHONE_STATE permission), and instant yield whenever a real Steam game starts on PC.
+• Privacy & Security by Default: Defaults to PassiveOnly mode (never overrides Steam Invisible status); credentials and sync secrets live in a hardware-backed AndroidKeyStore AES-256-GCM vault excluded from both cloud backup and device-to-device transfer; a non-overridable denylist blocks banking, wallet, password manager, 2FA, and dialer apps; music sync uses an empty-callback NotificationListenerService that never reads message or OTP text.
+• End-to-End Encrypted Config Sync: Sync rules across Windows and Android via HTTPS WebDAV or GitHub Secret Gist with 3-way merge, secret leak scanning, and optional AES-256-GCM + PBKDF2-SHA256 client-side encryption.
+• Pure FOSS & Android 15/16 Ready: Zero Google Play Services, zero Firebase, zero trackers, zero QUERY_ALL_PACKAGES, and verified 16 KB ELF page alignment on arm64-v8a.
+
+Compatibility: Android 8.0–16 (arm64-v8a / x86_64). Installing via Obtainium or IzzyOnDroid is recommended to bypass Android 13–16 Restricted Settings automatically. HarmonyOS NEXT (which removed Android APK support) is not supported.

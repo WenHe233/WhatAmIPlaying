@@ -1,0 +1,7 @@
+{
+  "id": "io.github.wenhe233.whatamiplaying",
+  "name": "WhatAmIPlaying",
+  "url": "https://github.com/WenHe233/WhatAmIPlaying",
+  "author": "WenHe233",
+  "additionalSettings": "{\"includePrereleases\":false,\"apkFilterRegEx\":\"android-arm64-v8a\\\\.apk$\",\"autoApkFilterByArch\":true}"
+}
