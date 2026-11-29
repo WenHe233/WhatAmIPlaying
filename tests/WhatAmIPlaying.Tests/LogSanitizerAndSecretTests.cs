@@ -185,6 +185,21 @@ public sealed class LogSanitizerAndSecretTests
         Assert.DoesNotContain(@"C:\Users\Bob", report, StringComparison.OrdinalIgnoreCase);
         // ISO-8601 timestamp MUST NOT be corrupted by IPv6 regex!
         Assert.Contains("2026-11-28T15:42:43", report, StringComparison.Ordinal);
+
+        // Full 500-event ring buffer report scrubs cleanly without RegexMatchTimeoutException ([#138]).
+        var fullRing = new DiagnosticRingBuffer(fakeTime, capacity: DiagnosticRingBuffer.DefaultCapacity);
+        for (int i = 0; i < DiagnosticRingBuffer.DefaultCapacity; i++)
+        {
+            fullRing.Record(
+                DiagnosticLevel.Info,
+                "Steam",
+                "STEAM_DIR_FETCH_OK",
+                $"Loaded 120 Steam CM server candidates (seq={i}, url=https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/).");
+        }
+
+        string largeReport = fullRing.BuildSanitizedReport("0.1.0", PlatformKind.Android, MatchExplanation.Initial);
+        Assert.Contains("STEAM_DIR_FETCH_OK", largeReport, StringComparison.Ordinal);
+        Assert.DoesNotContain("[REDACTED_SCRUB_TIMEOUT]", largeReport, StringComparison.Ordinal);
     }
 
     [Fact]

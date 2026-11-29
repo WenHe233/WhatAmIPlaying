@@ -65,6 +65,12 @@ public sealed class SyncUrlValidatorTests
     [InlineData("https://255.255.255.255/dav/")]
     [InlineData("https://240.0.0.1/dav/")]
     [InlineData("https://[ff02::1]/dav/")]
+    [InlineData("https://127.0.0.1./dav/")]
+    [InlineData("https://169.254.169.254./latest/meta-data/")]
+    [InlineData("https://0.0.0.0./dav/")]
+    [InlineData("https://127.1./dav/")]
+    [InlineData("https://192.168.1.10./dav/")]
+    [InlineData("https://93.184.216.34./dav/")]
     public void ValidateEndpoint_AlwaysBlocksLoopbackImdsLinkLocalMulticastBroadcastAndAwsIpv6Imds(string url)
     {
         // Must remain blocked EVEN WHEN allowPrivateLanNas == true!
@@ -175,7 +181,9 @@ public sealed class SyncUrlValidatorTests
     [Fact]
     public void HardenedSyncHttpFactory_ConfiguresNoRedirectsNoCookiesAndTls12Or13Only()
     {
-        using SocketsHttpHandler handler = HardenedSyncHttpFactory.CreateHandler(allowPrivateLanNas: false);
+        using HttpMessageHandler pipeline = HardenedSyncHttpFactory.CreateHandler(allowPrivateLanNas: false);
+        DelegatingHandler delegating = Assert.IsAssignableFrom<DelegatingHandler>(pipeline);
+        SocketsHttpHandler handler = Assert.IsType<SocketsHttpHandler>(delegating.InnerHandler);
 
         Assert.False(handler.AllowAutoRedirect);
         Assert.False(handler.UseCookies);

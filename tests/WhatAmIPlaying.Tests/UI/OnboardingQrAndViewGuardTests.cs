@@ -14,6 +14,7 @@ using WhatAmIPlaying.UI.Services;
 using WhatAmIPlaying.UI.ViewModels;
 using Xunit;
 
+[Collection("Localization")]
 public sealed class OnboardingQrAndViewGuardTests
 {
     [Theory]

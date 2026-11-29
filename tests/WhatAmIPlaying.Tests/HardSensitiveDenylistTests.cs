@@ -21,7 +21,7 @@ public sealed class HardSensitiveDenylistTests
         Assert.Equal(26, LauncherIgnoreList.Set.Count);
         AssertAllLowercase(LauncherIgnoreList.Set, nameof(LauncherIgnoreList));
 
-        Assert.Equal(20, KnownBrowserExecutables.Set.Count);
+        Assert.Equal(32, KnownBrowserExecutables.Set.Count);
         AssertAllLowercase(KnownBrowserExecutables.Set, nameof(KnownBrowserExecutables));
 
         Assert.NotEmpty(CuratedMediaPlayers.Set);
@@ -64,8 +64,15 @@ public sealed class HardSensitiveDenylistTests
 
     [Theory]
     [InlineData("com.android.incallui")]
+    [InlineData("com.android.dialer")]
     [InlineData("com.google.android.dialer")]
     [InlineData("com.samsung.android.incallui")]
+    [InlineData("com.samsung.android.dialer")]
+    [InlineData("com.miui.incallui")]
+    [InlineData("com.oplus.dialer")]
+    [InlineData("com.coloros.incallui")]
+    [InlineData("com.vivo.dialer")]
+    [InlineData("com.huawei.contacts")]
     [InlineData("com.android.phone")]
     [InlineData("com.android.server.telecom")]
     [InlineData("com.miui.voip")]
@@ -74,6 +81,25 @@ public sealed class HardSensitiveDenylistTests
         Assert.True(HardSensitiveDenylist.IsCallOrDialerPackage(packageName));
         Assert.True(HardSensitiveDenylist.IsCallOrDialerPackage(packageName.ToUpperInvariant()));
         Assert.True(HardSensitiveDenylist.IsBlockedApp(PlatformKind.Android, packageName));
+    }
+
+    [Theory]
+    [InlineData("com.android.chrome")]
+    [InlineData("org.mozilla.firefox")]
+    [InlineData("com.microsoft.emmx")]
+    [InlineData("com.brave.browser")]
+    [InlineData("com.opera.browser")]
+    [InlineData("com.sec.android.app.sbrowser")]
+    [InlineData("com.android.browser")]
+    [InlineData("com.mi.globalbrowser")]
+    [InlineData("mark.via")]
+    [InlineData("com.quark.browser")]
+    [InlineData("com.ucmobile")]
+    [InlineData("com.kiwibrowser.browser")]
+    public void KnownBrowserExecutables_IncludesCommonAndroidBrowsers(string packageName)
+    {
+        Assert.True(KnownBrowserExecutables.Contains(packageName));
+        Assert.True(KnownBrowserExecutables.Contains(packageName.ToUpperInvariant()));
     }
 
     [Theory]
