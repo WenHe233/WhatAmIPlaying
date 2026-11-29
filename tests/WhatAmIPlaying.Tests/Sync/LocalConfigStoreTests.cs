@@ -148,6 +148,7 @@ public sealed class LocalConfigStoreTests : IDisposable
             MediaPauseGraceMs = 5_000, // clamped to 15_000
             EnableNetEaseFallback = true,
             LastWindowBounds = new WindowBounds(120, 80, 1280, 720),
+            UiTheme = "Dark",
             SyncTarget = new SyncTargetConfig(
                 Provider: SyncProviderKind.WebDav,
                 WebDavEndpointUrl: "https://dav.example.com/waip/",
@@ -166,8 +167,20 @@ public sealed class LocalConfigStoreTests : IDisposable
         Assert.Equal(15_000, reloadedDevice.MediaPauseGraceMs);
         Assert.True(reloadedDevice.EnableNetEaseFallback);
         Assert.Equal(new WindowBounds(120, 80, 1280, 720), reloadedDevice.LastWindowBounds);
+        Assert.Equal("Dark", reloadedDevice.UiTheme);
         Assert.Equal(SyncProviderKind.WebDav, reloadedDevice.SyncTarget.Provider);
         Assert.Equal("\"etag-1\"", reloadedDevice.SyncTarget.LastSyncedRemoteEtag);
+
+        // Verify invalid theme values normalize cleanly to "Default" and legacy JSON missing uiTheme deserializes as "Default".
+        await store.SaveLocalDeviceConfigAsync(reloadedDevice with { UiTheme = "unknown-theme" }, ct);
+        LocalDeviceConfig normalizedDevice = await store.LoadLocalDeviceConfigAsync(ct);
+        Assert.Equal("Default", normalizedDevice.UiTheme);
+
+        string rawJson = await File.ReadAllTextAsync(store.LocalDevicePath, ct);
+        string legacyJsonWithoutTheme = rawJson.Replace("\"uiTheme\": \"Default\"", "\"uiTheme\": null", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(store.LocalDevicePath, legacyJsonWithoutTheme, Encoding.UTF8, ct);
+        LocalDeviceConfig legacyLoaded = await store.LoadLocalDeviceConfigAsync(ct);
+        Assert.Equal("Default", legacyLoaded.UiTheme);
 
         // sync-base.json roundtrip is independent from waip-config.json and local-device.json.
         Assert.Null(await store.LoadSyncBaseConfigAsync(ct));
