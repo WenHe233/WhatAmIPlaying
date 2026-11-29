@@ -52,11 +52,19 @@ public static class SyncUrlValidator
             return EndpointValidationResult.Invalid("Sync endpoint URL must specify a valid host and port.");
 
         string host = uri.DnsSafeHost;
-        if (IsForbiddenHostName(host))
+        string trimmedHost = host.Trim();
+        string normalizedHost = trimmedHost.TrimEnd('.');
+        if (string.IsNullOrEmpty(normalizedHost) || IsForbiddenHostName(normalizedHost))
             return EndpointValidationResult.Blocked("Target host is blocked by SSRF policy.");
 
-        if (IPAddress.TryParse(host, out IPAddress? literalIp) && IsForbiddenIp(literalIp, allowPrivateLanNas))
-            return EndpointValidationResult.Blocked("Target IP address class is blocked by SSRF policy.");
+        if (IPAddress.TryParse(normalizedHost, out IPAddress? literalIp))
+        {
+            if (trimmedHost.Length != normalizedHost.Length)
+                return EndpointValidationResult.Blocked("Trailing-dot IP literals are blocked by SSRF policy.");
+
+            if (IsForbiddenIp(literalIp, allowPrivateLanNas))
+                return EndpointValidationResult.Blocked("Target IP address class is blocked by SSRF policy.");
+        }
 
         return EndpointValidationResult.Ok(uri);
     }

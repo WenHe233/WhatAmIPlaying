@@ -1,5 +1,6 @@
 namespace WhatAmIPlaying.Sync;
 
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using WhatAmIPlaying.Core.Domain;
@@ -33,15 +34,29 @@ public sealed class ConfigSyncService : IConfigSyncPort
         ISecureCredentialStore credentialStore,
         TimeProvider? timeProvider = null,
         DiagnosticRingBuffer? diagnostics = null,
-        Func<bool, HttpClient>? httpClientFactory = null)
+        Func<bool, HttpClient>? httpClientFactory = null,
+        Func<IWebProxy?>? systemProxyProvider = null)
         : this(
             configStore,
             credentialStore,
-            new WebDavSyncProvider(httpClientFactory),
-            new GitHubGistSyncProvider(httpClientFactory),
+            new WebDavSyncProvider(ResolveHttpClientFactory(httpClientFactory, systemProxyProvider)),
+            new GitHubGistSyncProvider(ResolveHttpClientFactory(httpClientFactory, systemProxyProvider)),
             timeProvider,
             diagnostics)
     {
+    }
+
+    private static Func<bool, HttpClient>? ResolveHttpClientFactory(
+        Func<bool, HttpClient>? httpClientFactory,
+        Func<IWebProxy?>? systemProxyProvider)
+    {
+        if (httpClientFactory is not null)
+            return httpClientFactory;
+
+        if (systemProxyProvider is not null)
+            return allowPrivateLan => HardenedSyncHttpFactory.Create(allowPrivateLan, systemProxyProvider);
+
+        return null;
     }
 
     public ConfigSyncService(

@@ -1,8 +1,10 @@
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using SteamKit2;
 using SteamKit2.Authentication;
+using SteamKit2.Discovery;
 using SteamKit2.Internal;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ports;
@@ -33,6 +35,9 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
     private readonly TimeProvider _time;
     private readonly DiagnosticRingBuffer? _diagnostics;
+    private readonly Func<IWebProxy?>? _systemProxyProvider;
+    private readonly Func<HttpClientPurpose, SteamConnectionAttemptContext?, HttpClient>? _httpClientFactoryOverride;
+    private readonly WaipServerListProvider _serverListProvider;
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
     private readonly Channel<SteamSessionEvent> _eventChannel = Channel.CreateUnbounded<SteamSessionEvent>(
         new UnboundedChannelOptions
@@ -45,12 +50,33 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
     private SessionRuntime? _activeSession;
     private bool _disposed;
 
-    public SteamKit2Adapter(TimeProvider timeProvider, DiagnosticRingBuffer? diagnostics = null)
+    public SteamKit2Adapter(
+        TimeProvider timeProvider,
+        DiagnosticRingBuffer? diagnostics = null,
+        Func<IWebProxy?>? systemProxyProvider = null)
+        : this(timeProvider, diagnostics, systemProxyProvider, serverListProvider: null, httpClientFactoryOverride: null)
+    {
+    }
+
+    internal SteamKit2Adapter(
+        TimeProvider timeProvider,
+        DiagnosticRingBuffer? diagnostics,
+        Func<IWebProxy?>? systemProxyProvider,
+        WaipServerListProvider? serverListProvider,
+        Func<HttpClientPurpose, SteamConnectionAttemptContext?, HttpClient>? httpClientFactoryOverride = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         _time = timeProvider;
         _diagnostics = diagnostics;
+        _systemProxyProvider = systemProxyProvider;
+        _httpClientFactoryOverride = httpClientFactoryOverride;
+        _serverListProvider = serverListProvider ?? new WaipServerListProvider(
+            _time,
+            _diagnostics,
+            CreateDirectoryFetchConfiguration);
     }
+
+    internal WaipServerListProvider ServerListProvider => _serverListProvider;
 
     public IAsyncEnumerable<SteamSessionEvent> Events => _eventChannel.Reader.ReadAllAsync();
 
@@ -73,16 +99,15 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         Task? pollTask = null;
         CancellationTokenSource? expiryCts = null;
         CancellationTokenSource? linkedPollCts = null;
-        ITimer? expiryTimer = null;
 
         try
         {
-            bool connected = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
-            if (!connected)
+            EphemeralConnectResult connectResult = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
+            if (!connectResult.Connected)
             {
                 _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "QR_AUTH_CONNECT_FAILED",
-                    "Failed to connect to Steam CM for QR authentication.");
-                yield return new AuthProgress.Failed("STEAM_CONNECT_FAILED", IsExpiredOrCancelled: false);
+                    $"Failed to connect to Steam CM for QR authentication (code={connectResult.ErrorCode}, attempts={connectResult.AttemptsMade}, tcpFallback={connectResult.UsedTcpFallback}).");
+                yield return new AuthProgress.Failed(connectResult.ErrorCode, IsExpiredOrCancelled: false);
                 yield break;
             }
 
@@ -137,12 +162,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
                     new AuthProgress.QrCodeReady(qrSession.ChallengeURL, _time.GetUtcNow() + QrRotationHintInterval));
             }
 
-            expiryCts = new CancellationTokenSource();
-            expiryTimer = _time.CreateTimer(
-                static state => ((CancellationTokenSource)state!).Cancel(),
-                expiryCts,
-                QrExpiryTimeout,
-                Timeout.InfiniteTimeSpan);
+            expiryCts = new CancellationTokenSource(QrExpiryTimeout, _time);
             linkedPollCts = CancellationTokenSource.CreateLinkedTokenSource(ct, expiryCts.Token);
 
             CancellationToken pollToken = linkedPollCts.Token;
@@ -208,20 +228,20 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         }
         finally
         {
-            expiryTimer?.Dispose();
             if (linkedPollCts is not null)
             {
                 await linkedPollCts.CancelAsync().ConfigureAwait(false);
-                linkedPollCts.Dispose();
             }
 
-            expiryCts?.Dispose();
             await authClientHost.StopAsync().ConfigureAwait(false);
 
             if (pollTask is not null)
             {
                 try { await pollTask.ConfigureAwait(false); } catch { }
             }
+
+            linkedPollCts?.Dispose();
+            expiryCts?.Dispose();
         }
     }
 
@@ -239,7 +259,6 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         Task? pollTask = null;
         CancellationTokenSource? timeoutCts = null;
         CancellationTokenSource? linkedPollCts = null;
-        ITimer? timeoutTimer = null;
         EphemeralAuthClientHost? authClientHost = null;
 
         try
@@ -260,21 +279,16 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             });
 
             authClientHost = CreateEphemeralAuthClient();
-            bool connected = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
-            if (!connected)
+            EphemeralConnectResult connectResult = await authClientHost.ConnectAsync(AuthConnectTimeout, ct).ConfigureAwait(false);
+            if (!connectResult.Connected)
             {
                 _diagnostics?.Record(DiagnosticLevel.Warning, "Auth", "CRED_AUTH_CONNECT_FAILED",
-                    "Failed to connect to Steam CM for credential authentication.");
-                yield return new AuthProgress.Failed("STEAM_CONNECT_FAILED", IsExpiredOrCancelled: false);
+                    $"Failed to connect to Steam CM for credential authentication (code={connectResult.ErrorCode}, attempts={connectResult.AttemptsMade}, tcpFallback={connectResult.UsedTcpFallback}).");
+                yield return new AuthProgress.Failed(connectResult.ErrorCode, IsExpiredOrCancelled: false);
                 yield break;
             }
 
-            timeoutCts = new CancellationTokenSource();
-            timeoutTimer = _time.CreateTimer(
-                static state => ((CancellationTokenSource)state!).Cancel(),
-                timeoutCts,
-                CredentialAuthTimeout,
-                Timeout.InfiniteTimeSpan);
+            timeoutCts = new CancellationTokenSource(CredentialAuthTimeout, _time);
             linkedPollCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
             var authenticator = new WaipSteamAuthenticator(
@@ -393,14 +407,11 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             // Defense-in-depth: guarantee passwordBuffer is always zeroed even on early exit or connect error.
             Array.Clear(passwordBuffer, 0, passwordBuffer.Length);
 
-            timeoutTimer?.Dispose();
             if (linkedPollCts is not null)
             {
                 await linkedPollCts.CancelAsync().ConfigureAwait(false);
-                linkedPollCts.Dispose();
             }
 
-            timeoutCts?.Dispose();
             if (authClientHost is not null)
             {
                 await authClientHost.StopAsync().ConfigureAwait(false);
@@ -411,6 +422,9 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             {
                 try { await pollTask.ConfigureAwait(false); } catch { }
             }
+
+            linkedPollCts?.Dispose();
+            timeoutCts?.Dispose();
         }
     }
 
@@ -432,12 +446,18 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
                 _activeSession = null;
             }
 
-            SteamConfiguration config = SteamConfiguration.Create(b => b
-                .WithProtocolTypes(ProtocolTypes.WebSocket | ProtocolTypes.Tcp)
-                .WithMachineInfoProvider(new WaipMachineInfoProvider(options.Identity.MachineId)));
+            var attemptContext = new SteamConnectionAttemptContext();
+            SteamConfiguration config = CreateSteamConfiguration(
+                new WaipMachineInfoProvider(options.Identity.MachineId),
+                ProtocolTypes.WebSocket | ProtocolTypes.Tcp,
+                attemptContext);
+
+            ServerRecord? candidate = await _serverListProvider
+                .SelectNextCandidateAsync(ProtocolTypes.WebSocket | ProtocolTypes.Tcp, excludeKeys: null, ct)
+                .ConfigureAwait(false);
 
             var client = new SteamClient(config);
-            var session = new SessionRuntime(client, options, EmitEvent, _diagnostics);
+            var session = new SessionRuntime(client, options, EmitEvent, _diagnostics, attemptContext, candidate);
             client.AddHandler(session.PacketHandler);
 
             session.RegisterCallbacks(
@@ -450,12 +470,13 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             session.StartPump();
             try
             {
-                client.Connect();
+                client.Connect(candidate);
             }
             catch
             {
                 _activeSession = null;
                 session.IsSuppressed = true;
+                session.AttemptContext.IsUserCancellationRequested = true;
                 await session.StopAndDisposeAsync().ConfigureAwait(false);
                 throw;
             }
@@ -684,6 +705,9 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
             return;
 
+        _serverListProvider.MarkGood(session.ActiveServerRecord);
+        session.AttemptContext.Reset();
+
         SteamConnectOptions options = session.Options;
         session.SteamUser.LogOn(new SteamUser.LogOnDetails
         {
@@ -731,6 +755,8 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         session.IsLoggedOn = false;
         session.ClearPersonaRaisedOnline();
         session.PendingDisconnectResult = callback.Result;
+        if (callback.Result is EResult.ServiceUnavailable or EResult.TryAnotherCM)
+            _serverListProvider.MarkBad(session.ActiveServerRecord);
         SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
 
         _diagnostics?.Record(DiagnosticLevel.Warning, "Steam", "STEAM_LOGON_FAILED",
@@ -748,6 +774,8 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         session.IsLoggedOn = false;
         session.ClearPersonaRaisedOnline();
         session.PendingDisconnectResult = callback.Result;
+        if (callback.Result is EResult.ServiceUnavailable or EResult.TryAnotherCM)
+            _serverListProvider.MarkBad(session.ActiveServerRecord);
 
         SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
         _diagnostics?.Record(DiagnosticLevel.Warning, "Steam", "STEAM_LOGGED_OFF",
@@ -767,11 +795,15 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
         EResult? pendingResult = session.PendingDisconnectResult;
         bool userInitiated = callback.UserInitiated || session.IsLocalGracefulDisconnect;
+        if (!userInitiated)
+            _serverListProvider.MarkBad(session.ActiveServerRecord);
+
         SteamDisconnectReason reason = ClassifyDisconnectReason(pendingResult, userInitiated);
         int? rawResult = pendingResult is { } r ? (int)r : null;
+        string? transportCode = session.AttemptContext.BestErrorCode;
 
         _diagnostics?.Record(DiagnosticLevel.Info, "Steam", "STEAM_DISCONNECTED",
-            $"Steam CM disconnected (Reason={reason}, UserInitiated={userInitiated}, RawEResult={rawResult?.ToString() ?? "none"}).");
+            $"Steam CM disconnected (Reason={reason}, UserInitiated={userInitiated}, RawEResult={rawResult?.ToString() ?? "none"}, Transport={transportCode ?? "none"}).");
 
         session.TryEmitDisconnectedOnce(reason, rawResult);
     }
@@ -779,6 +811,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
     private async Task TeardownSessionLockedAsync(SessionRuntime session, bool emitGracefulDisconnect)
     {
         session.IsLocalGracefulDisconnect = true;
+        session.AttemptContext.IsUserCancellationRequested = true;
         if (!emitGracefulDisconnect)
             session.IsSuppressed = true;
 
@@ -794,8 +827,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
         try
         {
-            if (session.Client.IsConnected)
-                session.Client.Disconnect();
+            session.Client.Disconnect();
         }
         catch
         {
@@ -840,14 +872,53 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             : (_time.GetUtcNow() + FallbackRefreshTokenLifetime).ToUnixTimeSeconds();
     }
 
+    internal SteamConfiguration CreateDirectoryFetchConfiguration()
+    {
+        return SteamConfiguration.Create(b => b
+            .WithProtocolTypes(ProtocolTypes.WebSocket | ProtocolTypes.Tcp)
+            .WithDirectoryFetch(false)
+            .WithConnectionTimeout(SteamHttpClientFactory.DefaultConnectTimeout)
+            .WithHttpClientFactory(purpose => _httpClientFactoryOverride is not null
+                ? _httpClientFactoryOverride(purpose, null)
+                : SteamHttpClientFactory.Create(
+                    purpose,
+                    _time,
+                    _diagnostics,
+                    _systemProxyProvider,
+                    attemptContext: null)));
+    }
+
+    internal SteamConfiguration CreateSteamConfiguration(
+        IMachineInfoProvider machineInfoProvider,
+        ProtocolTypes protocolTypes,
+        SteamConnectionAttemptContext? attemptContext = null)
+    {
+        return SteamConfiguration.Create(b => b
+            .WithProtocolTypes(protocolTypes)
+            .WithDirectoryFetch(false)
+            .WithServerListProvider(_serverListProvider)
+            .WithConnectionTimeout(SteamHttpClientFactory.DefaultConnectTimeout)
+            .WithMachineInfoProvider(machineInfoProvider)
+            .WithHttpClientFactory(purpose => _httpClientFactoryOverride is not null
+                ? _httpClientFactoryOverride(purpose, attemptContext)
+                : SteamHttpClientFactory.Create(
+                    purpose,
+                    _time,
+                    _diagnostics,
+                    _systemProxyProvider,
+                    attemptContext)));
+    }
+
     private EphemeralAuthClientHost CreateEphemeralAuthClient()
     {
         byte[] ephemeralSeed = new byte[20];
         RandomNumberGenerator.Fill(ephemeralSeed);
-        SteamConfiguration config = SteamConfiguration.Create(b => b
-            .WithProtocolTypes(ProtocolTypes.WebSocket | ProtocolTypes.Tcp)
-            .WithMachineInfoProvider(new WaipMachineInfoProvider(ephemeralSeed)));
-        return new EphemeralAuthClientHost(config, _time);
+        var attemptContext = new SteamConnectionAttemptContext();
+        SteamConfiguration config = CreateSteamConfiguration(
+            new WaipMachineInfoProvider(ephemeralSeed),
+            ProtocolTypes.WebSocket | ProtocolTypes.Tcp,
+            attemptContext);
+        return new EphemeralAuthClientHost(config, _serverListProvider, attemptContext, _time, _diagnostics);
     }
 
     private static string NormalizeFriendlyName(string? deviceFriendlyName)
@@ -1005,10 +1076,14 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             SteamClient client,
             SteamConnectOptions options,
             Action<SteamSessionEvent> emitEvent,
-            DiagnosticRingBuffer? diagnostics)
+            DiagnosticRingBuffer? diagnostics,
+            SteamConnectionAttemptContext attemptContext,
+            ServerRecord? activeServerRecord)
         {
             Client = client;
             Options = options;
+            AttemptContext = attemptContext;
+            ActiveServerRecord = activeServerRecord;
             _emitEvent = emitEvent;
             _diagnostics = diagnostics;
             _callbackManager = new CallbackManager(client);
@@ -1020,6 +1095,8 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
         public SteamClient Client { get; }
         public SteamConnectOptions Options { get; }
+        public SteamConnectionAttemptContext AttemptContext { get; }
+        public ServerRecord? ActiveServerRecord { get; }
         public SteamUser SteamUser { get; }
         public SteamFriends SteamFriends { get; }
         public PresencePacketHandler PacketHandler { get; }
@@ -1114,55 +1191,213 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         }
     }
 
+    internal readonly record struct EphemeralConnectResult(
+        bool Connected,
+        string ErrorCode,
+        int AttemptsMade,
+        bool UsedTcpFallback);
+
+    internal static class AuthConnectRetryCoordinator
+    {
+        internal const int MaxAttempts = 4;
+        internal const int MaxWebSocketAttempts = 3;
+
+        public static async Task<EphemeralConnectResult> ConnectWithRetriesAsync(
+            WaipServerListProvider serverListProvider,
+            SteamConnectionAttemptContext attemptContext,
+            TimeProvider time,
+            DiagnosticRingBuffer? diagnostics,
+            TimeSpan totalTimeout,
+            Func<ServerRecord, CancellationToken, Task<bool>> attemptConnector,
+            CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(serverListProvider);
+            ArgumentNullException.ThrowIfNull(attemptContext);
+            ArgumentNullException.ThrowIfNull(time);
+            ArgumentNullException.ThrowIfNull(attemptConnector);
+
+            using var timeoutCts = new CancellationTokenSource(totalTimeout, time);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+            using CancellationTokenRegistration userCancelReg = ct.Register(
+                static state => ((SteamConnectionAttemptContext)state!).IsUserCancellationRequested = true,
+                attemptContext);
+
+            var attemptedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int attemptsMade = 0;
+            bool usedTcpFallback = false;
+
+            try
+            {
+                for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (timeoutCts.IsCancellationRequested)
+                        break;
+
+                    bool isTcpAttempt = attempt > MaxWebSocketAttempts;
+                    ProtocolTypes desiredProtocol = isTcpAttempt ? ProtocolTypes.Tcp : ProtocolTypes.WebSocket;
+                    ServerRecord? candidate = await serverListProvider
+                        .SelectNextCandidateAsync(desiredProtocol, attemptedKeys, linkedCts.Token)
+                        .ConfigureAwait(false);
+
+                    if (candidate is null && !isTcpAttempt)
+                    {
+                        isTcpAttempt = true;
+                        candidate = await serverListProvider
+                            .SelectNextCandidateAsync(ProtocolTypes.Tcp, attemptedKeys, linkedCts.Token)
+                            .ConfigureAwait(false);
+                    }
+
+                    if (candidate is null)
+                        break;
+
+                    attemptedKeys.Add(WaipServerListProvider.BuildServerKey(candidate));
+                    attemptsMade++;
+
+                    if (isTcpAttempt)
+                    {
+                        usedTcpFallback = true;
+                        diagnostics?.Record(
+                            DiagnosticLevel.Info,
+                            "Auth",
+                            "STEAM_TCP_FALLBACK_ATTEMPT",
+                            $"All WebSocket CM attempts failed; falling back to TCP CM (attempt {attempt}/{MaxAttempts}).");
+                    }
+
+                    bool connected = await attemptConnector(candidate, linkedCts.Token).ConfigureAwait(false);
+                    if (connected)
+                    {
+                        serverListProvider.MarkGood(candidate);
+                        return new EphemeralConnectResult(true, string.Empty, attemptsMade, usedTcpFallback);
+                    }
+
+                    serverListProvider.MarkBad(candidate);
+                    string attemptError = attemptContext.BestErrorCode ?? SteamConnectErrorCodes.ConnectFailed;
+                    diagnostics?.Record(
+                        DiagnosticLevel.Warning,
+                        "Auth",
+                        isTcpAttempt ? "STEAM_TCP_CONNECT_FAILED" : "STEAM_WS_CONNECT_FAILED",
+                        $"Steam CM {(isTcpAttempt ? "TCP" : "WebSocket")} connect attempt {attempt}/{MaxAttempts} failed (code={attemptError}).");
+                }
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // Overall auth connect budget exhausted; resolve best classified error code below.
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            string finalError = attemptContext.ResolveFinalErrorCode(overallTimedOut: timeoutCts.IsCancellationRequested);
+            return new EphemeralConnectResult(false, finalError, attemptsMade, usedTcpFallback);
+        }
+    }
+
     private sealed class EphemeralAuthClientHost : IDisposable
     {
+        private readonly WaipServerListProvider _serverListProvider;
+        private readonly SteamConnectionAttemptContext _attemptContext;
         private readonly TimeProvider _time;
+        private readonly DiagnosticRingBuffer? _diagnostics;
         private readonly CallbackManager _callbackManager;
         private readonly CancellationTokenSource _pumpCts = new();
-        private readonly TaskCompletionSource<bool> _connectedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Lock _attemptLock = new();
         private readonly List<IDisposable> _subscriptions = new(2);
+        private TaskCompletionSource<bool>? _activeAttemptTcs;
         private Task? _pumpTask;
 
-        public EphemeralAuthClientHost(SteamConfiguration config, TimeProvider time)
+        public EphemeralAuthClientHost(
+            SteamConfiguration config,
+            WaipServerListProvider serverListProvider,
+            SteamConnectionAttemptContext attemptContext,
+            TimeProvider time,
+            DiagnosticRingBuffer? diagnostics)
         {
+            _serverListProvider = serverListProvider;
+            _attemptContext = attemptContext;
             _time = time;
+            _diagnostics = diagnostics;
             Client = new SteamClient(config);
             _callbackManager = new CallbackManager(Client);
-            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.ConnectedCallback>(_ => _connectedTcs.TrySetResult(true)));
-            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.DisconnectedCallback>(_ => _connectedTcs.TrySetResult(false)));
+            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.ConnectedCallback>(_ => CompleteActiveAttempt(true)));
+            _subscriptions.Add(_callbackManager.Subscribe<SteamClient.DisconnectedCallback>(cb =>
+            {
+                // Ignore local/user-initiated disconnects triggered during retry cleanup or teardown.
+                if (!cb.UserInitiated)
+                    CompleteActiveAttempt(false);
+            }));
         }
 
         public SteamClient Client { get; }
 
-        public async Task<bool> ConnectAsync(TimeSpan timeout, CancellationToken ct)
+        public Task<EphemeralConnectResult> ConnectAsync(TimeSpan timeout, CancellationToken ct)
         {
             _pumpTask = Task.Run(PumpLoopAsync, CancellationToken.None);
-            Client.Connect();
 
-            using var timeoutCts = new CancellationTokenSource();
-            using ITimer timer = _time.CreateTimer(
-                static state => ((CancellationTokenSource)state!).Cancel(),
-                timeoutCts,
+            return AuthConnectRetryCoordinator.ConnectWithRetriesAsync(
+                _serverListProvider,
+                _attemptContext,
+                _time,
+                _diagnostics,
                 timeout,
-                Timeout.InfiniteTimeSpan);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+                TryConnectSingleAsync,
+                ct);
+        }
+
+        private async Task<bool> TryConnectSingleAsync(ServerRecord candidate, CancellationToken attemptCt)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_attemptLock)
+            {
+                _activeAttemptTcs = tcs;
+            }
+
+            Client.Connect(candidate);
 
             try
             {
-                return await _connectedTcs.Task.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                return await tcs.Task.WaitAsync(attemptCt).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                return false;
+                lock (_attemptLock)
+                {
+                    if (ReferenceEquals(_activeAttemptTcs, tcs))
+                        _activeAttemptTcs = null;
+                }
+
+                try
+                {
+                    Client.Disconnect();
+                }
+                catch
+                {
+                    // Best-effort abort of in-flight connect attempt.
+                }
+
+                throw;
             }
+        }
+
+        private void CompleteActiveAttempt(bool connected)
+        {
+            TaskCompletionSource<bool>? tcs;
+            lock (_attemptLock)
+            {
+                tcs = _activeAttemptTcs;
+                _activeAttemptTcs = null;
+            }
+
+            tcs?.TrySetResult(connected);
         }
 
         public async Task StopAsync()
         {
+            _attemptContext.IsUserCancellationRequested = true;
+            CompleteActiveAttempt(false);
+
             try
             {
-                if (Client.IsConnected)
-                    Client.Disconnect();
+                Client.Disconnect();
             }
             catch
             {
