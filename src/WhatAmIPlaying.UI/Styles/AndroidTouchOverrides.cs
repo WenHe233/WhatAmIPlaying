@@ -24,9 +24,7 @@ public static class AndroidTouchOverrides
             MinHeightStyle<TextBox>(44.0),
             MinHeightStyle<ComboBox>(44.0),
             MinHeightStyle<ListBoxItem>(48.0),
-            MinHeightStyle<SelectionListItem>(48.0),
-            MinHeightStyle<NumericIntUpDown>(44.0),
-            MinHeightStyle<EnumSelector>(44.0)
+            MinHeightStyle<NumericIntUpDown>(44.0)
         };
         return styles;
     }

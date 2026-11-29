@@ -1,44 +1,70 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
              x:Class="WhatAmIPlaying.UI.Views.MobileNavDrawerView"
-             x:DataType="vm:MobileNavDrawerViewModel"
-             Padding="16">
-    <StackPanel Spacing="10">
-        <Button HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectPresetsCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconApps}" />
-                <TextBlock Text="{Binding Loc[Nav.Presets]}" VerticalAlignment="Center" />
-            </StackPanel>
-        </Button>
+             x:DataType="vm:MobileNavDrawerViewModel">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Drawer Header -->
+        <Border Grid.Row="0" Classes="WaipDrawerHeader">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding Loc[Nav.More]}"
+                           Classes="WaipSectionTitle"
+                           VerticalAlignment="Center" />
+                <u:IconButton Grid.Column="1"
+                              Theme="{DynamicResource BorderlessIconButton}"
+                              Command="{Binding CloseDrawerCommand}"
+                              ToolTip.Tip="{Binding Loc[Common.Close]}">
+                    <u:IconButton.Icon>
+                        <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconClose}" />
+                    </u:IconButton.Icon>
+                </u:IconButton>
+            </Grid>
+        </Border>
 
-        <Button HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectMusicCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconAudioWave}" />
-                <TextBlock Text="{Binding Loc[Nav.Music]}" VerticalAlignment="Center" />
-            </StackPanel>
-        </Button>
+        <!-- Navigation Items -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="16,12,16,20" Spacing="10">
+                <Button HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Classes.Primary="{Binding IsPresetsActive}"
+                        Command="{Binding SelectPresetsCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconApps}" />
+                        <TextBlock Text="{Binding Loc[Nav.Presets]}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
 
-        <Button HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSyncCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconCloudSync}" />
-                <TextBlock Text="{Binding Loc[Nav.Sync]}" VerticalAlignment="Center" />
-            </StackPanel>
-        </Button>
+                <Button HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Classes.Primary="{Binding IsMusicActive}"
+                        Command="{Binding SelectMusicCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconAudioWave}" />
+                        <TextBlock Text="{Binding Loc[Nav.Music]}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
 
-        <Button HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSettingsCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconSetting}" />
-                <TextBlock Text="{Binding Loc[Nav.Settings]}" VerticalAlignment="Center" />
+                <Button HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Classes.Primary="{Binding IsSyncActive}"
+                        Command="{Binding SelectSyncCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconCloudSync}" />
+                        <TextBlock Text="{Binding Loc[Nav.Sync]}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Classes.Primary="{Binding IsSettingsActive}"
+                        Command="{Binding SelectSettingsCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconSetting}" />
+                        <TextBlock Text="{Binding Loc[Nav.Settings]}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
             </StackPanel>
-        </Button>
-    </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

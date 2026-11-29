@@ -20,36 +20,91 @@ public sealed partial class RuleListItemViewModel : ObservableObject
     private readonly Func<RuleListItemViewModel, Task> _onEdit;
     private readonly Func<RuleListItemViewModel, Task> _onDelete;
 
+    private Rule _rule;
+    private bool _suppressToggleCallback;
+
     public RuleListItemViewModel(
         Rule rule,
         Func<RuleListItemViewModel, bool, Task> onToggle,
         Func<RuleListItemViewModel, Task> onEdit,
         Func<RuleListItemViewModel, Task> onDelete)
     {
-        Rule = rule;
+        _rule = rule;
         _isEnabled = rule.Enabled;
         _onToggle = onToggle;
         _onEdit = onEdit;
         _onDelete = onDelete;
+
+        LocalizationService.Current.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(TierLabel));
+            OnPropertyChanged(nameof(PlatformLabel));
+        };
     }
 
     public LocalizationService Loc => LocalizationService.Current;
-    public Rule Rule { get; }
-    public string RuleId => Rule.RuleId;
-    public string TargetPlatformId => Rule.TargetPlatformId;
-    public string DisplayTemplate => Rule.DisplayTemplate;
-    public PlatformKind Platform => Rule.Platform;
-    public PriorityTier Tier => Rule.Tier;
-    public TrackingMode TrackingMode => Rule.TrackingMode;
-    public bool HasRegex => !string.IsNullOrWhiteSpace(Rule.WindowTitleRegex) || !string.IsNullOrWhiteSpace(Rule.JvmMainTargetRegex);
+    public Rule Rule => _rule;
+    public string RuleId => _rule.RuleId;
+    public string TargetPlatformId => _rule.TargetPlatformId;
+    public string DisplayTemplate => _rule.DisplayTemplate;
+    public PlatformKind Platform => _rule.Platform;
+    public PriorityTier Tier => _rule.Tier;
+    public TrackingMode TrackingMode => _rule.TrackingMode;
+    public bool HasRegex => !string.IsNullOrWhiteSpace(_rule.WindowTitleRegex) || !string.IsNullOrWhiteSpace(_rule.JvmMainTargetRegex);
+    public string TierLabel => Loc.GetPriorityTierLabel(_rule.Tier);
+    public string PlatformLabel => _rule.Platform switch
+    {
+        PlatformKind.Windows => Loc["Common.Windows"],
+        PlatformKind.Android => Loc["Common.Android"],
+        _ => Loc["Common.All"]
+    };
 
     [ObservableProperty]
     private bool _isEnabled;
 
     partial void OnIsEnabledChanged(bool value)
     {
-        if (value != Rule.Enabled)
+        if (_suppressToggleCallback)
+            return;
+
+        if (value != _rule.Enabled)
             _ = _onToggle(this, value);
+    }
+
+    public void AcceptSavedRule(Rule savedRule)
+    {
+        _rule = savedRule;
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = savedRule.Enabled;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
+        OnPropertyChanged(nameof(Rule));
+        OnPropertyChanged(nameof(TargetPlatformId));
+        OnPropertyChanged(nameof(DisplayTemplate));
+        OnPropertyChanged(nameof(Platform));
+        OnPropertyChanged(nameof(Tier));
+        OnPropertyChanged(nameof(TrackingMode));
+        OnPropertyChanged(nameof(TierLabel));
+        OnPropertyChanged(nameof(PlatformLabel));
+        OnPropertyChanged(nameof(HasRegex));
+    }
+
+    public void RevertEnabled(bool previousEnabled)
+    {
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = previousEnabled;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
     }
 
     [RelayCommand]
@@ -63,9 +118,10 @@ public sealed partial class SelectableAppItemViewModel : ObservableObject
 {
     private readonly Func<SelectableAppItemViewModel, Task> _onAdd;
 
-    public SelectableAppItemViewModel(SelectableApp app, Func<SelectableAppItemViewModel, Task> onAdd)
+    public SelectableAppItemViewModel(SelectableApp app, bool hasCustomRule, Func<SelectableAppItemViewModel, Task> onAdd)
     {
         App = app;
+        HasCustomRule = hasCustomRule;
         _onAdd = onAdd;
     }
 
@@ -74,6 +130,8 @@ public sealed partial class SelectableAppItemViewModel : ObservableObject
     public string PlatformId => App.PlatformId;
     public string DisplayName => string.IsNullOrWhiteSpace(App.DisplayName) ? App.PlatformId : App.DisplayName;
     public bool IsCurrentlyRunning => App.IsCurrentlyRunning;
+    public bool HasMatchedPreset => !string.IsNullOrWhiteSpace(App.MatchedPresetId);
+    public bool HasCustomRule { get; }
     public bool IsBlockedByHardDenylist => App.IsBlockedByHardDenylist || HardSensitiveDenylist.IsBlockedApp(App.Platform, App.PlatformId);
     public bool CanAdd => !IsBlockedByHardDenylist;
     public string DeniedTooltip => Loc["Rules.HardDeniedTooltip"];
@@ -84,21 +142,49 @@ public sealed partial class SelectableAppItemViewModel : ObservableObject
 
 /// <summary>
 /// Drawer editor ViewModel for creating/editing a Rule with live SafeRegexCompiler tester,
-/// 128 B UTF-8 / 64 grapheme meter, and Steam Friends Preview card.
+/// 128 B UTF-8 / 64 grapheme meter, localized ComboBox options (zero EnumSelector / zero PlatformKind.Unknown),
+/// and Steam Friends Preview card.
 /// </summary>
 public sealed partial class RuleEditorViewModel : ObservableObject, IDialogContext
 {
     private static readonly SafeRegexCompiler RegexCompiler = new();
 
     private readonly string _ruleId;
+    private bool _hasInteractedWithTarget;
+    private bool _hasAttemptedSave;
+    private bool _isInitializing;
 
     public RuleEditorViewModel(Rule? existing, PlatformKind defaultPlatform, string? prefillPlatformId = null, string? prefillDisplay = null)
     {
+        _isInitializing = true;
         _ruleId = existing?.RuleId ?? Guid.NewGuid().ToString("D");
-        _platform = existing?.Platform ?? (defaultPlatform == PlatformKind.Unknown ? PlatformKind.Windows : defaultPlatform);
+
+        PlatformOptions =
+        [
+            new LocalizedOption<PlatformKind>(PlatformKind.Windows, "Common.Windows"),
+            new LocalizedOption<PlatformKind>(PlatformKind.Android, "Common.Android")
+        ];
+
+        TrackingModeOptions =
+        [
+            new LocalizedOption<TrackingMode>(TrackingMode.ProcessLifetime, "Tracking.ProcessLifetime"),
+            new LocalizedOption<TrackingMode>(TrackingMode.ForegroundOnly, "Tracking.ForegroundOnly")
+        ];
+
+        PlatformKind resolvedPlatform = existing?.Platform ?? (defaultPlatform == PlatformKind.Android ? PlatformKind.Android : PlatformKind.Windows);
+        if (resolvedPlatform == PlatformKind.Unknown)
+            resolvedPlatform = PlatformKind.Windows;
+
+        _platform = resolvedPlatform;
+        _selectedPlatformOption = PlatformOptions.First(o => o.Value == resolvedPlatform);
+
         _targetPlatformId = (existing?.TargetPlatformId ?? prefillPlatformId ?? string.Empty).ToLowerInvariant();
         _isNonSteamGameTier = (existing?.Tier ?? PriorityTier.NonSteamGame) == PriorityTier.NonSteamGame;
-        _trackingMode = existing?.TrackingMode ?? (_platform == PlatformKind.Android ? TrackingMode.ForegroundOnly : TrackingMode.ProcessLifetime);
+
+        TrackingMode resolvedTracking = existing?.TrackingMode ?? (resolvedPlatform == PlatformKind.Android ? TrackingMode.ForegroundOnly : TrackingMode.ProcessLifetime);
+        _trackingMode = resolvedTracking;
+        _selectedTrackingModeOption = TrackingModeOptions.First(o => o.Value == resolvedTracking);
+
         _displayTemplate = existing?.DisplayTemplate ?? (string.IsNullOrWhiteSpace(prefillDisplay) ? "{app}" : prefillDisplay);
         _pathContains = existing?.PathContains ?? string.Empty;
         _windowTitleRegex = existing?.WindowTitleRegex ?? string.Empty;
@@ -106,12 +192,21 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
         _allowRawWindowTitle = existing?.AllowRawWindowTitle ?? false;
         _enabled = existing?.Enabled ?? true;
 
+        _isInitializing = false;
+
+        LocalizationService.Current.PropertyChanged += (_, _) => RecomputePreviewAndValidation();
         RecomputePreviewAndValidation();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
     public event EventHandler<object?>? RequestClose;
     public void Close() => RequestClose?.Invoke(this, null);
+
+    public IReadOnlyList<LocalizedOption<PlatformKind>> PlatformOptions { get; }
+    public IReadOnlyList<LocalizedOption<TrackingMode>> TrackingModeOptions { get; }
+
+    [ObservableProperty] private LocalizedOption<PlatformKind> _selectedPlatformOption;
+    [ObservableProperty] private LocalizedOption<TrackingMode> _selectedTrackingModeOption;
 
     [ObservableProperty] private PlatformKind _platform;
     [ObservableProperty] private string _targetPlatformId;
@@ -126,6 +221,7 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
 
     [ObservableProperty] private string _sampleWindowTitle = "Ranked Match - Chapter 4";
     [ObservableProperty] private string? _validationError;
+    [ObservableProperty] private string? _visibleValidationError;
     [ObservableProperty] private string? _regexTestStatus;
     [ObservableProperty] private bool _regexTestSucceeded;
     [ObservableProperty] private bool _isKnownBrowser;
@@ -137,15 +233,90 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
     [ObservableProperty] private bool _isOverByteLimit;
     [ObservableProperty] private bool _canSave;
 
+    public int SelectedTierIndex
+    {
+        get => IsNonSteamGameTier ? 0 : 1;
+        set => IsNonSteamGameTier = value == 0;
+    }
+
     public string Utf8MeterLabel => Loc.Format("Rules.Utf8Meter", Utf8ByteCount, GraphemeCount);
 
-    partial void OnPlatformChanged(PlatformKind value) => RecomputePreviewAndValidation();
-    partial void OnTargetPlatformIdChanged(string value) => RecomputePreviewAndValidation();
-    partial void OnDisplayTemplateChanged(string value) => RecomputePreviewAndValidation();
-    partial void OnWindowTitleRegexChanged(string value) => RecomputePreviewAndValidation();
-    partial void OnJvmMainTargetRegexChanged(string value) => RecomputePreviewAndValidation();
-    partial void OnAllowRawWindowTitleChanged(bool value) => RecomputePreviewAndValidation();
-    partial void OnSampleWindowTitleChanged(string value) => RecomputePreviewAndValidation();
+    partial void OnSelectedPlatformOptionChanged(LocalizedOption<PlatformKind> value)
+    {
+        if (value is not null && Platform != value.Value)
+            Platform = value.Value;
+    }
+
+    partial void OnPlatformChanged(PlatformKind value)
+    {
+        if (value == PlatformKind.Unknown)
+        {
+            Platform = PlatformKind.Windows;
+            return;
+        }
+
+        LocalizedOption<PlatformKind>? matching = PlatformOptions.FirstOrDefault(o => o.Value == value);
+        if (matching is not null && !ReferenceEquals(SelectedPlatformOption, matching))
+            SelectedPlatformOption = matching;
+
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
+
+    partial void OnSelectedTrackingModeOptionChanged(LocalizedOption<TrackingMode> value)
+    {
+        if (value is not null && TrackingMode != value.Value)
+            TrackingMode = value.Value;
+    }
+
+    partial void OnTrackingModeChanged(TrackingMode value)
+    {
+        LocalizedOption<TrackingMode>? matching = TrackingModeOptions.FirstOrDefault(o => o.Value == value);
+        if (matching is not null && !ReferenceEquals(SelectedTrackingModeOption, matching))
+            SelectedTrackingModeOption = matching;
+    }
+
+    partial void OnIsNonSteamGameTierChanged(bool value)
+        => OnPropertyChanged(nameof(SelectedTierIndex));
+
+    partial void OnTargetPlatformIdChanged(string value)
+    {
+        if (!_isInitializing)
+        {
+            _hasInteractedWithTarget = true;
+            RecomputePreviewAndValidation();
+        }
+    }
+
+    partial void OnDisplayTemplateChanged(string value)
+    {
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
+
+    partial void OnWindowTitleRegexChanged(string value)
+    {
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
+
+    partial void OnJvmMainTargetRegexChanged(string value)
+    {
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
+
+    partial void OnAllowRawWindowTitleChanged(bool value)
+    {
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
+
+    partial void OnSampleWindowTitleChanged(string value)
+    {
+        if (!_isInitializing)
+            RecomputePreviewAndValidation();
+    }
 
     [RelayCommand]
     private void SelectGameTier() => IsNonSteamGameTier = true;
@@ -156,11 +327,13 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
     [RelayCommand]
     private void SaveRule()
     {
+        _hasAttemptedSave = true;
         RecomputePreviewAndValidation();
         if (!CanSave)
             return;
 
         string normalizedId = TargetPlatformId.Trim().ToLowerInvariant();
+        string trimmedTemplate = DisplayTemplate.Trim();
         string? pathContains = string.IsNullOrWhiteSpace(PathContains) ? null : PathContains.Trim().ToLowerInvariant();
         string? titleRegex = string.IsNullOrWhiteSpace(WindowTitleRegex) ? null : WindowTitleRegex.Trim();
         string? jvmRegex = string.IsNullOrWhiteSpace(JvmMainTargetRegex) ? null : JvmMainTargetRegex.Trim();
@@ -174,7 +347,7 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
             TargetPlatformId: normalizedId,
             Tier: IsNonSteamGameTier ? PriorityTier.NonSteamGame : PriorityTier.WhitelistedApp,
             TrackingMode: effectiveTracking,
-            DisplayTemplate: DisplayTemplate.Trim(),
+            DisplayTemplate: trimmedTemplate,
             PathContains: pathContains,
             WindowTitleRegex: titleRegex,
             JvmMainTargetRegex: jvmRegex,
@@ -191,19 +364,36 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
     private void RecomputePreviewAndValidation()
     {
         ValidationError = null;
+        VisibleValidationError = null;
         RegexTestStatus = null;
         RegexTestSucceeded = false;
 
         string normalizedId = TargetPlatformId.Trim().ToLowerInvariant();
-        IsKnownBrowser = KnownBrowserExecutables.Contains(normalizedId);
+        bool knownBrowser = KnownBrowserExecutables.Contains(normalizedId);
+        IsKnownBrowser = knownBrowser;
+        if (knownBrowser)
+        {
+            if (TrackingMode != TrackingMode.ForegroundOnly)
+                TrackingMode = TrackingMode.ForegroundOnly;
+            if (AllowRawWindowTitle)
+                AllowRawWindowTitle = false;
+        }
 
+        bool isEmptyTargetOnly = false;
         if (string.IsNullOrWhiteSpace(normalizedId))
         {
-            ValidationError = Loc["Rules.Field.TargetId"];
+            ValidationError = Loc["Rules.Validation.TargetIdRequired"];
+            isEmptyTargetOnly = true;
         }
         else if (HardSensitiveDenylist.IsBlockedApp(Platform, normalizedId))
         {
             ValidationError = Loc["Rules.HardDeniedTooltip"];
+        }
+
+        if (string.IsNullOrWhiteSpace(DisplayTemplate))
+        {
+            ValidationError = Loc["Rules.Validation.TemplateRequired"];
+            isEmptyTargetOnly = false;
         }
 
         string[]? captures = null;
@@ -213,6 +403,7 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
             if (compiled is null)
             {
                 ValidationError ??= $"WindowTitleRegex: {err} — {msg}";
+                isEmptyTargetOnly = false;
                 RegexTestStatus = msg ?? err.ToString();
             }
             else if (!string.IsNullOrEmpty(SampleWindowTitle))
@@ -236,7 +427,7 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
                 else
                 {
                     RegexTestStatus = timedOut
-                        ? $"Timed out ({SafeRegexCompiler.MatchTimeout.TotalMilliseconds:F0}ms limit)"
+                        ? Loc.Format("Rules.RegexTimeout", SafeRegexCompiler.MatchTimeout.TotalMilliseconds)
                         : Loc["Rules.RegexNotMatched"];
                 }
             }
@@ -246,10 +437,18 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
         {
             var (compiledJvm, jvmErr, jvmMsg) = RegexCompiler.TryCompile(JvmMainTargetRegex.Trim());
             if (compiledJvm is null)
+            {
                 ValidationError ??= $"JvmMainTargetRegex: {jvmErr} — {jvmMsg}";
+                isEmptyTargetOnly = false;
+            }
         }
 
-        string template = string.IsNullOrWhiteSpace(DisplayTemplate) ? normalizedId : DisplayTemplate.Trim();
+        // Only hide the empty-target error on initial blank creation before the user types or attempts to save.
+        VisibleValidationError = ValidationError is not null && (!isEmptyTargetOnly || _hasInteractedWithTarget || _hasAttemptedSave)
+            ? ValidationError
+            : null;
+
+        string template = string.IsNullOrWhiteSpace(DisplayTemplate) ? string.Empty : DisplayTemplate.Trim();
         string appFallback = string.IsNullOrWhiteSpace(normalizedId) ? "MyGame" : normalizedId;
         string expanded = template.Replace("{app}", appFallback, StringComparison.Ordinal);
         expanded = expanded.Replace(
@@ -415,6 +614,7 @@ public sealed partial class RulesViewModel : ObservableObject
             _appConfig = updated;
             _allRules = list;
             RebuildRuleList();
+            RebuildAppPicker();
             _toastService.ShowSuccess(Loc["Common.Saved"]);
         }
         catch (Exception ex)
@@ -425,7 +625,31 @@ public sealed partial class RulesViewModel : ObservableObject
 
     private async Task ToggleRuleEnabledAsync(RuleListItemViewModel item, bool enabled)
     {
-        await UpsertRuleAsync(item.Rule with { Enabled = enabled, UpdatedAtUtc = DateTimeOffset.UtcNow });
+        bool previousEnabled = item.Rule.Enabled;
+        Rule nextRule = item.Rule with { Enabled = enabled, UpdatedAtUtc = DateTimeOffset.UtcNow };
+        try
+        {
+            AppConfig config = _appConfig ?? await _controller.GetAppConfigAsync(CancellationToken.None);
+            var list = config.CustomRules.Where(r => r.RuleId != nextRule.RuleId).ToList();
+            list.Add(nextRule);
+
+            AppConfig updated = config with
+            {
+                CustomRules = list,
+                LastModifiedUtc = nextRule.UpdatedAtUtc
+            };
+
+            await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
+            _appConfig = updated;
+            _allRules = list;
+            item.AcceptSavedRule(nextRule);
+            _toastService.ShowSuccess(Loc["Common.Saved"]);
+        }
+        catch (Exception ex)
+        {
+            item.RevertEnabled(previousEnabled);
+            _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
     }
 
     private async Task DeleteRuleAsync(RuleListItemViewModel item)
@@ -450,7 +674,8 @@ public sealed partial class RulesViewModel : ObservableObject
             _appConfig = updated;
             _allRules = list;
             RebuildRuleList();
-            _toastService.ShowInfo(Loc["Common.Delete"]);
+            RebuildAppPicker();
+            _toastService.ShowInfo(Loc["Rules.DeletedToast"]);
         }
         catch (Exception ex)
         {
@@ -488,6 +713,8 @@ public sealed partial class RulesViewModel : ObservableObject
         string query = AppSearchText.Trim();
         int ignoredLaunchers = 0;
 
+        var customRuleTargets = new HashSet<string>(_allRules.Select(r => r.TargetPlatformId), StringComparer.OrdinalIgnoreCase);
+
         foreach (SelectableApp app in _allApps.OrderByDescending(a => a.IsCurrentlyRunning).ThenBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase))
         {
             if (LauncherIgnoreList.Contains(app.PlatformId))
@@ -505,6 +732,7 @@ public sealed partial class RulesViewModel : ObservableObject
 
             FilteredApps.Add(new SelectableAppItemViewModel(
                 app,
+                customRuleTargets.Contains(app.PlatformId),
                 selected => OpenRuleEditorAsync(null, selected.PlatformId, selected.DisplayName)));
         }
 

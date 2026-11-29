@@ -19,12 +19,14 @@ public sealed partial class DetectedPresetItemViewModel : ObservableObject
         Preset = preset;
         LocalizedName = localizedName;
         _isSelected = isSelected;
+        LocalizationService.Current.PropertyChanged += (_, _) => OnPropertyChanged(nameof(CategoryLabel));
     }
 
     public PresetRule Preset { get; }
     public string LocalizedName { get; }
     public string TargetPlatformId => Preset.TargetPlatformId;
     public string Category => Preset.Category;
+    public string CategoryLabel => LocalizationService.Current.GetCategoryLabel(Preset.Category);
 
     [ObservableProperty]
     private bool _isSelected;
@@ -87,6 +89,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
         };
     }
 
+    public event Action? ClearPinCodeRequested;
+
     public LocalizationService Loc => LocalizationService.Current;
     public bool IsAndroid => _platformHost.PlatformKind == PlatformKind.Android;
     public bool IsWindows => _platformHost.PlatformKind != PlatformKind.Android;
@@ -123,6 +127,18 @@ public sealed partial class OnboardingViewModel : ObservableObject
     // Step 1: Auth state
     [ObservableProperty]
     private bool _useQrAuth;
+
+    public int SelectedAuthModeIndex
+    {
+        get => UseQrAuth ? 0 : 1;
+        set
+        {
+            if (value == 0)
+                SelectQrAuthMode();
+            else if (value == 1)
+                SelectCredentialAuthMode();
+        }
+    }
 
     [ObservableProperty]
     private bool _isAuthBusy;
@@ -162,9 +178,6 @@ public sealed partial class OnboardingViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _previousCodeIncorrect;
-
-    [ObservableProperty]
-    private string _manualCodeFallback = string.Empty;
 
     // QR viewport explicit visual state flags (replaces broken <u:Loading> content wrapper)
     public bool HasQrCode => QrGeometry is not null;
@@ -243,7 +256,12 @@ public sealed partial class OnboardingViewModel : ObservableObject
         OnPropertyChanged(nameof(Step3TimelineType));
     }
 
-    partial void OnUseQrAuthChanged(bool value) => RaiseQrVisualStateChanged();
+    partial void OnUseQrAuthChanged(bool value)
+    {
+        OnPropertyChanged(nameof(SelectedAuthModeIndex));
+        RaiseQrVisualStateChanged();
+    }
+
     partial void OnIsAuthBusyChanged(bool value) => RaiseQrVisualStateChanged();
     partial void OnQrGeometryChanged(Geometry? value) => RaiseQrVisualStateChanged();
     partial void OnIsQrExpiredChanged(bool value) => RaiseQrVisualStateChanged();
@@ -261,7 +279,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
     public async Task InitializeAsync(int startAtStep = 1, CancellationToken ct = default)
     {
         int clampedStep = Math.Clamp(startAtStep, 1, 3);
-        bool keepExistingQrFlow = clampedStep == 1 && CurrentStep == 1 && UseQrAuth && (_authCts is not null || HasQrCode);
+        bool keepExistingQrFlow = clampedStep == 1 && CurrentStep == 1 && UseQrAuth && !IsSignedIn && (_authCts is not null || HasQrCode);
 
         CurrentStep = clampedStep;
         if (!keepExistingQrFlow)
@@ -281,6 +299,11 @@ public sealed partial class OnboardingViewModel : ObservableObject
             {
                 IsSignedIn = true;
                 SignedInAccountName = acc.DisplayPersonaName;
+            }
+            else
+            {
+                IsSignedIn = false;
+                SignedInAccountName = null;
             }
 
             if (IsAndroid)
@@ -333,7 +356,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
         UseQrAuth = true;
         AuthErrorMessage = null;
         IsQrExpired = false;
-        _ = StartQrLoginAsync();
+        if (!IsSignedIn)
+            _ = StartQrLoginAsync();
     }
 
     [RelayCommand]
@@ -348,7 +372,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
         IsQrExpired = false;
     }
 
-    [RelayCommand]
+    // AllowConcurrentExecutions = true so "刷新二维码" stays clickable while the active 180s QR stream is polling!
+    [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task StartQrLoginAsync()
     {
         CancelActiveAuth();
@@ -406,7 +431,10 @@ public sealed partial class OnboardingViewModel : ObservableObject
     private async Task StartCredentialLoginAsync()
     {
         if (string.IsNullOrWhiteSpace(UsernameInput) || string.IsNullOrEmpty(PasswordInput))
+        {
+            AuthErrorMessage = Loc["Onboarding.Auth.EmptyCredentials"];
             return;
+        }
 
         CancelActiveAuth();
         AuthErrorMessage = null;
@@ -438,6 +466,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
                     CodePromptText = kind == AuthChallengeKind.EmailCode
                         ? Loc.Format("Onboarding.Auth.CodePromptEmail", maskedHint ?? "Steam Email")
                         : Loc["Onboarding.Auth.CodePromptTotp"];
+                    if (prevIncorrect)
+                        ClearPinCodeRequested?.Invoke();
                 });
             },
             onPushRequired: () =>
@@ -503,20 +533,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
         string code = string.Concat(digits).Trim();
         if (code.Length > 0)
         {
-            ManualCodeFallback = string.Empty;
             _challengeResponder?.SubmitCode(code);
         }
-    }
-
-    [RelayCommand]
-    private void SubmitManualCode()
-    {
-        if (string.IsNullOrWhiteSpace(ManualCodeFallback))
-            return;
-
-        string code = ManualCodeFallback.Trim();
-        ManualCodeFallback = string.Empty;
-        _challengeResponder?.SubmitCode(code);
     }
 
     [RelayCommand]
@@ -553,6 +571,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [RelayCommand]
     private async Task RequestAndroidUsageAccessAsync()
     {
+        if (AndroidHasUsageAccess)
+            return;
+
         await _platformHost.RequestAndroidUsageAccessAsync();
         await RefreshAndroidPermissionsAsync();
     }
@@ -560,6 +581,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [RelayCommand]
     private async Task RequestAndroidNotificationsAsync()
     {
+        if (AndroidHasNotificationPermission)
+            return;
+
         await _platformHost.RequestAndroidNotificationAccessAsync();
         await RefreshAndroidPermissionsAsync();
     }
@@ -642,6 +666,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
                     CodePromptText = challenge.Kind == AuthChallengeKind.EmailCode
                         ? Loc.Format("Onboarding.Auth.CodePromptEmail", challenge.MaskedTargetHint ?? "Steam Email")
                         : Loc["Onboarding.Auth.CodePromptTotp"];
+                    if (challenge.PreviousCodeWasIncorrect)
+                        ClearPinCodeRequested?.Invoke();
                 }
                 break;
 
@@ -765,7 +791,11 @@ public sealed partial class OnboardingViewModel : ObservableObject
             {
                 if (map.TryGetValue(item.Preset.PresetId, out RuleOverride? existing))
                 {
-                    map[item.Preset.PresetId] = existing with { Enabled = item.IsSelected, UpdatedAtUtc = now };
+                    RuleOverride next = existing with { Enabled = item.IsSelected, UpdatedAtUtc = now };
+                    if (next.Enabled != false && string.IsNullOrWhiteSpace(next.DisplayTemplateOverride) && next.TrackingModeOverride is null)
+                        map.Remove(item.Preset.PresetId);
+                    else
+                        map[item.Preset.PresetId] = next;
                 }
                 else if (!item.IsSelected)
                 {

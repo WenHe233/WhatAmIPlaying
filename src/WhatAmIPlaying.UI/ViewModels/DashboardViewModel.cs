@@ -16,6 +16,8 @@ public sealed partial class DashboardViewModel : ObservableObject
     private readonly Action<NavPageId> _navigateTo;
     private readonly Action _openAuthOnboarding;
 
+    private PrivacyPauseState _privacyPause = PrivacyPauseState.Inactive;
+
     public DashboardViewModel(
         IAppController controller,
         IPlatformUiHost platformHost,
@@ -82,6 +84,7 @@ public sealed partial class DashboardViewModel : ObservableObject
     public IBrush StateAccentBrush => VisualStatePresentation.GetAccentBrush(VisualState);
     public IBrush StateSoftBackground => VisualStatePresentation.GetSoftBackgroundBrush(VisualState);
     public string StateIconKey => VisualStatePresentation.GetIconKey(VisualState);
+    public string ActiveBroadcastTierLabel => Loc.GetPriorityTierLabel(ActiveBroadcastTier);
 
     public string BroadcastDisplayText => string.IsNullOrWhiteSpace(ActiveBroadcastText)
         ? Loc["Dashboard.NothingBroadcasting"]
@@ -93,6 +96,24 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     public string TuesdayBannerBody => Loc.Format("Dashboard.TuesdayBannerBody", Math.Max(1, ReconnectAttempts));
 
+    public string? PrivacyPauseStatusText
+    {
+        get
+        {
+            if (!IsPrivacyPaused)
+                return null;
+
+            if (_privacyPause.IsIndefinite || _privacyPause.PersistedUntilUtc is null)
+                return Loc["Dashboard.PausedIndefinitely"];
+
+            DateTimeOffset untilLocal = _privacyPause.PersistedUntilUtc.Value.ToLocalTime();
+            int remainingMin = Math.Max(1, (int)Math.Ceiling((_privacyPause.PersistedUntilUtc.Value - DateTimeOffset.UtcNow).TotalMinutes));
+            return Loc.Format("Dashboard.PausedUntil", untilLocal.ToString("HH:mm"), remainingMin);
+        }
+    }
+
+    public bool HasPrivacyPauseStatusText => !string.IsNullOrWhiteSpace(PrivacyPauseStatusText);
+
     public void ApplySnapshot(DashboardSnapshot snapshot)
     {
         IsLoadingSnapshot = false;
@@ -101,6 +122,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         ActiveBroadcastTier = snapshot.ActiveBroadcastTier;
         IsSignedIn = snapshot.SignedInAccount is not null;
         SignedInPersonaName = snapshot.SignedInAccount?.DisplayPersonaName ?? snapshot.SignedInAccount?.AccountName;
+        _privacyPause = snapshot.PrivacyPause;
         IsPrivacyPaused = snapshot.PrivacyPause.IsPaused || snapshot.VisualState == PresenceVisualState.PrivacyPaused;
         IsInvisiblePersona = snapshot.LiveMatch.ObservedPersona == ObservedPersonaKind.Invisible;
         ShowPassiveOfflineWarning = snapshot.LiveMatch.IsSteamConnected
@@ -162,7 +184,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         try
         {
             await _controller.ForceClearPresenceAsync(CancellationToken.None);
-            _toastService.ShowSuccess(Loc["Common.Saved"]);
+            _toastService.ShowSuccess(Loc["Dashboard.PresenceCleared"]);
         }
         catch (Exception ex)
         {
@@ -221,8 +243,11 @@ public sealed partial class DashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(StateAccentBrush));
         OnPropertyChanged(nameof(StateSoftBackground));
         OnPropertyChanged(nameof(StateIconKey));
+        OnPropertyChanged(nameof(ActiveBroadcastTierLabel));
         OnPropertyChanged(nameof(BroadcastDisplayText));
         OnPropertyChanged(nameof(AccountDisplayText));
         OnPropertyChanged(nameof(TuesdayBannerBody));
+        OnPropertyChanged(nameof(PrivacyPauseStatusText));
+        OnPropertyChanged(nameof(HasPrivacyPauseStatusText));
     }
 }

@@ -1,134 +1,184 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
-             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.RuleEditorDrawerView"
              x:DataType="vm:RuleEditorViewModel"
-             Padding="16">
-    <ScrollViewer>
-        <StackPanel Spacing="14">
+             MaxWidth="520">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Drawer Header -->
+        <Border Grid.Row="0" Classes="WaipDrawerHeader">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding Loc[Rules.EditorTitle]}"
+                           Classes="WaipSectionTitle"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+                <u:IconButton Grid.Column="1"
+                              Theme="{DynamicResource BorderlessIconButton}"
+                              Command="{Binding CancelEditCommand}"
+                              ToolTip.Tip="{Binding Loc[Common.Close]}">
+                    <u:IconButton.Icon>
+                        <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconClose}" />
+                    </u:IconButton.Icon>
+                </u:IconButton>
+            </Grid>
+        </Border>
 
-            <!-- Steam Friends Live Preview Card -->
-            <Border Classes="WaipSteamPreview">
-                <StackPanel Spacing="6">
-                    <TextBlock Text="{Binding Loc[Rules.SteamPreviewTitle]}"
-                               FontSize="11"
-                               Foreground="#8F98A0" />
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Border Width="38"
-                                Height="38"
-                                CornerRadius="4"
-                                Background="#2A475E"
-                                BorderBrush="#90BA3C"
-                                BorderThickness="2">
-                            <PathIcon Width="18"
-                                      Height="18"
-                                      Data="{StaticResource WaipIconGamepad}"
-                                      Foreground="#90BA3C" />
-                        </Border>
-                        <StackPanel VerticalAlignment="Center" Spacing="1">
-                            <TextBlock Text="Player" FontWeight="SemiBold" Foreground="#90BA3C" FontSize="13" />
-                            <TextBlock Text="{Binding Loc[Rules.SteamPreviewSubtitle]}" Foreground="#A3CF06" FontSize="11" />
-                            <TextBlock Text="{Binding SteamPreviewText}"
-                                       Foreground="#C7D5E0"
-                                       FontSize="12"
-                                       FontWeight="Medium"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
+        <!-- Single Vertical ScrollViewer (no nested scroll traps, no horizontal expansion) -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="18,16,18,22" Spacing="14">
+
+                <!-- Steam Friends Live Preview Card -->
+                <Border Classes="WaipSteamPreview">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{Binding Loc[Rules.SteamPreviewTitle]}"
+                                   FontSize="11"
+                                   Foreground="#8F98A0" />
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Width="38"
+                                    Height="38"
+                                    CornerRadius="4"
+                                    Background="#2A475E"
+                                    BorderBrush="#90BA3C"
+                                    BorderThickness="2"
+                                    VerticalAlignment="Top">
+                                <PathIcon Width="18"
+                                          Height="18"
+                                          Data="{StaticResource WaipIconGamepad}"
+                                          Foreground="#90BA3C" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                <TextBlock Text="Player" FontWeight="SemiBold" Foreground="#90BA3C" FontSize="13" />
+                                <TextBlock Text="{Binding Loc[Rules.SteamPreviewSubtitle]}" Foreground="#A3CF06" FontSize="11" />
+                                <TextBlock Text="{Binding SteamPreviewText}"
+                                           Foreground="#C7D5E0"
+                                           FontSize="12"
+                                           FontWeight="Medium"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
                     </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- 128 B UTF-8 Progress Meter -->
-            <Border Classes="WaipSubtleCard">
-                <StackPanel Spacing="6">
-                    <TextBlock Text="{Binding Utf8MeterLabel}" FontSize="12" />
-                    <ProgressBar Minimum="0"
-                                 Maximum="100"
-                                 Value="{Binding Utf8Percent}" />
-                </StackPanel>
-            </Border>
-
-            <!-- Validation Error -->
-            <u:Banner IsVisible="{Binding ValidationError, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
-                      Type="Error"
-                      Header="{Binding ValidationError}"
-                      CanClose="False" />
-
-            <!-- Structured Form -->
-            <u:Form LabelPosition="Top">
-                <u:EnumSelector u:FormItem.Label="{Binding Loc[Rules.Field.Platform]}"
-                                EnumType="{x:Type domain:PlatformKind}"
-                                Value="{Binding Platform, Mode=TwoWay}" />
-
-                <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.TargetId]}"
-                         u:FormItem.IsRequired="True"
-                         Watermark="yuanshen.exe / com.mihoyo.genshinimpact"
-                         Text="{Binding TargetPlatformId, Mode=TwoWay}" />
-
-                <Border u:FormItem.Label="{Binding Loc[Rules.Field.Tier]}"
-                        Classes="WaipSegmentedTrack">
-                    <UniformGrid Columns="2">
-                        <ToggleButton Classes="WaipSegmentTab"
-                                      Margin="0,0,2,0"
-                                      IsChecked="{Binding IsNonSteamGameTier, Mode=OneWay}"
-                                      Command="{Binding SelectGameTierCommand}"
-                                      Content="{Binding Loc[Tier.NonSteamGame]}" />
-                        <ToggleButton Classes="WaipSegmentTab"
-                                      Margin="2,0,0,0"
-                                      IsChecked="{Binding !IsNonSteamGameTier, Mode=OneWay}"
-                                      Command="{Binding SelectAppTierCommand}"
-                                      Content="{Binding Loc[Tier.WhitelistedApp]}" />
-                    </UniformGrid>
                 </Border>
 
-                <u:EnumSelector u:FormItem.Label="{Binding Loc[Rules.Field.Tracking]}"
-                                EnumType="{x:Type domain:TrackingMode}"
-                                Value="{Binding TrackingMode, Mode=TwoWay}"
-                                IsEnabled="{Binding !IsKnownBrowser}" />
-
-                <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.Template]}"
-                         u:FormItem.IsRequired="True"
-                         Watermark="{Binding Loc[Rules.Field.TemplateHint]}"
-                         Text="{Binding DisplayTemplate, Mode=TwoWay}" />
-
-                <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.PathContains]}"
-                         Text="{Binding PathContains, Mode=TwoWay}" />
-
-                <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.TitleRegex]}"
-                         Text="{Binding WindowTitleRegex, Mode=TwoWay}" />
-
-                <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.JvmRegex]}"
-                         Text="{Binding JvmMainTargetRegex, Mode=TwoWay}" />
-            </u:Form>
-
-            <!-- Live SafeRegexCompiler Tester -->
-            <Border Classes="WaipSubtleCard">
-                <StackPanel Spacing="8">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <PathIcon Width="15" Height="15" Data="{StaticResource WaipIconRegex}" />
-                        <TextBlock Text="{Binding Loc[Rules.RegexTestSection]}" FontWeight="SemiBold" FontSize="13" />
+                <!-- 128 B UTF-8 Progress Meter -->
+                <Border Classes="WaipSubtleCard">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{Binding Utf8MeterLabel}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                        <ProgressBar Minimum="0"
+                                     Maximum="100"
+                                     Value="{Binding Utf8Percent}"
+                                     Classes.Danger="{Binding IsOverByteLimit}" />
+                        <TextBlock IsVisible="{Binding IsOverByteLimit}"
+                                   Text="{Binding Loc[Rules.Utf8OverLimitWarning]}"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource SemiColorWarning}"
+                                   TextWrapping="Wrap" />
                     </StackPanel>
-                    <TextBox Watermark="{Binding Loc[Rules.RegexSampleInput]}"
-                             Text="{Binding SampleWindowTitle, Mode=TwoWay}" />
-                    <TextBlock IsVisible="{Binding RegexTestStatus, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
-                               Text="{Binding RegexTestStatus}"
-                               FontSize="12"
+                </Border>
+
+                <!-- Validation Error (only shown when relevant, never raw field label on empty initial open) -->
+                <u:Banner IsVisible="{Binding VisibleValidationError, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                          Classes="Bordered"
+                          Type="Error"
+                          Header="{Binding VisibleValidationError}"
+                          CanClose="False" />
+
+                <!-- Browser Privacy Lock Explanation -->
+                <u:Banner IsVisible="{Binding IsKnownBrowser}"
+                          Classes="Bordered"
+                          Type="Warning"
+                          Header="{Binding Loc[Rules.BrowserLockedNotice]}"
+                          CanClose="False" />
+
+                <!-- Structured Form -->
+                <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                    <ComboBox u:FormItem.Label="{Binding Loc[Rules.Field.Platform]}"
+                              ItemsSource="{Binding PlatformOptions}"
+                              SelectedItem="{Binding SelectedPlatformOption, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LocalizedOption">
+                                <TextBlock Text="{Binding Label}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+
+                    <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.TargetId]}"
+                             u:FormItem.IsRequired="True"
+                             Watermark="yuanshen.exe / com.mihoyo.genshinimpact"
+                             Text="{Binding TargetPlatformId, Mode=TwoWay}" />
+
+                    <TabStrip u:FormItem.Label="{Binding Loc[Rules.Field.Tier]}"
+                              Theme="{StaticResource ButtonTabStrip}"
+                              SelectedIndex="{Binding SelectedTierIndex, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch">
+                        <TabStripItem Content="{Binding Loc[Tier.NonSteamGame]}" />
+                        <TabStripItem Content="{Binding Loc[Tier.WhitelistedApp]}" />
+                    </TabStrip>
+
+                    <ComboBox u:FormItem.Label="{Binding Loc[Rules.Field.Tracking]}"
+                              ItemsSource="{Binding TrackingModeOptions}"
+                              SelectedItem="{Binding SelectedTrackingModeOption, Mode=TwoWay}"
+                              IsEnabled="{Binding !IsKnownBrowser}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LocalizedOption">
+                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+
+                    <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.Template]}"
+                             u:FormItem.IsRequired="True"
+                             Watermark="{Binding Loc[Rules.Field.TemplateHint]}"
+                             Text="{Binding DisplayTemplate, Mode=TwoWay}" />
+
+                    <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.PathContains]}"
+                             Text="{Binding PathContains, Mode=TwoWay}" />
+
+                    <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.TitleRegex]}"
+                             Text="{Binding WindowTitleRegex, Mode=TwoWay}" />
+
+                    <TextBox u:FormItem.Label="{Binding Loc[Rules.Field.JvmRegex]}"
+                             Text="{Binding JvmMainTargetRegex, Mode=TwoWay}" />
+                </u:Form>
+
+                <!-- Live SafeRegexCompiler Tester -->
+                <Border Classes="WaipSubtleCard">
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <PathIcon Width="15" Height="15" Data="{StaticResource WaipIconRegex}" />
+                            <TextBlock Text="{Binding Loc[Rules.RegexTestSection]}" FontWeight="SemiBold" FontSize="13" />
+                        </StackPanel>
+                        <TextBox Watermark="{Binding Loc[Rules.RegexSampleInput]}"
+                                 Text="{Binding SampleWindowTitle, Mode=TwoWay}" />
+                        <TextBlock IsVisible="{Binding RegexTestStatus, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                                   Text="{Binding RegexTestStatus}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Toggles -->
+                <CheckBox IsChecked="{Binding AllowRawWindowTitle, Mode=TwoWay}"
+                          IsEnabled="{Binding !IsKnownBrowser}">
+                    <TextBlock Text="{Binding Loc[Rules.Field.AllowRawTitle]}" TextWrapping="Wrap" />
+                </CheckBox>
+
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Text="{Binding Loc[Rules.Field.Enabled]}"
+                               VerticalAlignment="Center"
                                TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+                    <ToggleSwitch Grid.Column="1"
+                                  IsChecked="{Binding Enabled, Mode=TwoWay}" />
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
 
-            <!-- Toggles -->
-            <CheckBox Content="{Binding Loc[Rules.Field.AllowRawTitle]}"
-                      IsChecked="{Binding AllowRawWindowTitle, Mode=TwoWay}"
-                      IsEnabled="{Binding !IsKnownBrowser}" />
-            <ToggleSwitch Content="{Binding Loc[Rules.Field.Enabled]}"
-                          IsChecked="{Binding Enabled, Mode=TwoWay}" />
-
-            <!-- Drawer Footer Actions -->
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" Margin="0,8,0,0">
+        <!-- Sticky Footer -->
+        <Border Grid.Row="2" Classes="WaipDrawerFooter">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
                 <Button Grid.Column="1"
                         Content="{Binding Loc[Common.Cancel]}"
                         Command="{Binding CancelEditCommand}" />
@@ -138,6 +188,6 @@
                         IsEnabled="{Binding CanSave}"
                         Command="{Binding SaveRuleCommand}" />
             </Grid>
-        </StackPanel>
-    </ScrollViewer>
+        </Border>
+    </Grid>
 </UserControl>

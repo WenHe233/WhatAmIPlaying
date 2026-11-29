@@ -1,173 +1,229 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
-             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.SyncBackupView"
              x:DataType="vm:SyncBackupViewModel">
-    <ScrollViewer Padding="20,18">
-        <StackPanel MaxWidth="920" Spacing="16">
+    <Grid RowDefinitions="Auto,*">
+        <!-- Sticky Top Header with IsDirty badge & Save CTA -->
+        <Border Grid.Row="0" Classes="WaipStickyHeader">
+            <Grid MaxWidth="920" HorizontalAlignment="Stretch" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Loc[Sync.Title]}" Classes="WaipPageTitle" />
+                    <TextBlock Text="{Binding Loc[Sync.Subtitle]}" Classes="WaipCaption" />
+                </StackPanel>
+                <WrapPanel Grid.Column="1"
+                           Orientation="Horizontal"
+                           ItemSpacing="8"
+                           LineSpacing="6"
+                           VerticalAlignment="Center">
+                    <Label IsVisible="{Binding IsDirty}"
+                           Theme="{StaticResource TagLabel}"
+                           Classes="Amber"
+                           Content="{Binding Loc[Common.UnsavedChanges]}" />
+                    <u:IconButton Classes="Primary"
+                                  Theme="{DynamicResource SolidIconButton}"
+                                  IsLoading="{Binding IsBusy}"
+                                  Content="{Binding Loc[Common.Save]}"
+                                  Command="{Binding SaveSyncConfigCommand}">
+                        <u:IconButton.Icon>
+                            <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconSave}" />
+                        </u:IconButton.Icon>
+                    </u:IconButton>
+                </WrapPanel>
+            </Grid>
+        </Border>
 
-            <!-- Header -->
-            <StackPanel Spacing="2">
-                <TextBlock Text="{Binding Loc[Sync.Title]}" Classes="WaipPageTitle" />
-                <TextBlock Text="{Binding Loc[Sync.Subtitle]}" Classes="WaipCaption" />
-            </StackPanel>
+        <!-- Scrollable Content (zero ScrollViewer.Padding) -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel MaxWidth="920"
+                        HorizontalAlignment="Stretch"
+                        Margin="20,18,20,24"
+                        Spacing="16">
 
-            <!-- Cloud Sync Card -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="14">
-                    <TextBlock Text="{Binding Loc[Sync.CloudSection]}" Classes="WaipSectionTitle" />
+                <!-- Cloud Sync Card -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="14">
+                        <TextBlock Text="{Binding Loc[Sync.CloudSection]}" Classes="WaipSectionTitle" />
 
-                    <u:Form LabelPosition="Top">
-                        <u:EnumSelector u:FormItem.Label="{Binding Loc[Sync.Provider]}"
-                                        EnumType="{x:Type domain:SyncProviderKind}"
-                                        Value="{Binding Provider, Mode=TwoWay}" />
-                    </u:Form>
-
-                    <!-- WebDAV HTTPS Config -->
-                    <StackPanel IsVisible="{Binding IsWebDav}" Spacing="12">
-                        <u:Form LabelPosition="Top">
-                            <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavUrl]}"
-                                     Watermark="https://dav.example.com/waip/"
-                                     Text="{Binding WebDavEndpointUrl, Mode=TwoWay}" />
-                            <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavUser]}"
-                                     Text="{Binding WebDavUsername, Mode=TwoWay}" />
-                            <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavPass]}"
-                                     Classes="RevealPassword"
-                                     PasswordChar="•"
-                                     Text="{Binding WebDavPasswordInput, Mode=TwoWay}" />
+                        <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                            <ComboBox u:FormItem.Label="{Binding Loc[Sync.Provider]}"
+                                      ItemsSource="{Binding ProviderOptions}"
+                                      SelectedItem="{Binding SelectedProviderOption, Mode=TwoWay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:LocalizedOption">
+                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
                         </u:Form>
 
-                        <CheckBox Content="{Binding Loc[Sync.WebDavLan]}"
-                                  IsChecked="{Binding AllowPrivateLanWebDav, Mode=TwoWay}" />
-                    </StackPanel>
-
-                    <!-- GitHub Secret Gist Config + Unlisted Warning Banner -->
-                    <StackPanel IsVisible="{Binding IsGitHubGist}" Spacing="12">
-                        <u:Banner Type="Warning"
-                                  Header="{Binding Loc[Sync.GistWarningTitle]}"
-                                  Content="{Binding Loc[Sync.GistWarningBody]}"
-                                  CanClose="False" />
-
-                        <u:Form LabelPosition="Top">
-                            <TextBox u:FormItem.Label="{Binding Loc[Sync.GistId]}"
-                                     Watermark="32-hex-char gist id (optional)"
-                                     Text="{Binding GitHubGistId, Mode=TwoWay}" />
-                            <TextBox u:FormItem.Label="{Binding Loc[Sync.GistPat]}"
-                                     Classes="RevealPassword"
-                                     PasswordChar="•"
-                                     Watermark="github_pat_..."
-                                     Text="{Binding GitHubPatInput, Mode=TwoWay}" />
-                        </u:Form>
-                    </StackPanel>
-
-                    <!-- E2E AES-256-GCM Encryption -->
-                    <Border Classes="WaipSubtleCard" IsVisible="{Binding HasProvider}">
-                        <StackPanel Spacing="10">
-                            <TextBlock Text="{Binding Loc[Sync.E2eSection]}" FontWeight="SemiBold" />
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                                <TextBlock Text="{Binding Loc[Sync.E2eToggle]}"
-                                           VerticalAlignment="Center"
-                                           TextWrapping="Wrap" />
-                                <ToggleSwitch Grid.Column="1"
-                                              IsChecked="{Binding E2eEncryptionEnabled, Mode=TwoWay}" />
-                            </Grid>
-
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding E2eEncryptionEnabled}">
-                                <TextBox Classes="RevealPassword"
+                        <!-- WebDAV HTTPS Config -->
+                        <StackPanel IsVisible="{Binding IsWebDav}" Spacing="12">
+                            <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                                <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavUrl]}"
+                                         Watermark="https://dav.example.com/waip/"
+                                         Text="{Binding WebDavEndpointUrl, Mode=TwoWay}" />
+                                <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavUser]}"
+                                         Text="{Binding WebDavUsername, Mode=TwoWay}" />
+                                <TextBox u:FormItem.Label="{Binding Loc[Sync.WebDavPass]}"
+                                         Classes="RevealPassword"
                                          PasswordChar="•"
-                                         Watermark="{Binding Loc[Sync.E2ePassphraseLabel]}"
-                                         Text="{Binding E2ePassphraseInline, Mode=TwoWay}" />
-                                <Button Grid.Column="1"
-                                        Content="{Binding Loc[Sync.E2ePassphraseBtn]}"
-                                        Command="{Binding OpenPassphraseDialogCommand}" />
-                            </Grid>
+                                         Watermark="{Binding Loc[Sync.VaultStoredHint]}"
+                                         Text="{Binding WebDavPasswordInput, Mode=TwoWay}" />
+                            </u:Form>
+
+                            <CheckBox IsChecked="{Binding AllowPrivateLanWebDav, Mode=TwoWay}">
+                                <TextBlock Text="{Binding Loc[Sync.WebDavLan]}" TextWrapping="Wrap" />
+                            </CheckBox>
                         </StackPanel>
-                    </Border>
 
-                    <!-- Sync Actions -->
-                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
-                        <Button Classes="Primary"
-                                Content="{Binding Loc[Sync.SaveTarget]}"
-                                IsEnabled="{Binding !IsBusy}"
-                                Command="{Binding SaveSyncConfigCommand}" />
-                        <Button IsVisible="{Binding HasProvider}"
-                                Content="{Binding Loc[Sync.TestConnection]}"
-                                IsEnabled="{Binding !IsBusy}"
-                                Command="{Binding TestConnectionCommand}" />
-                        <Button IsVisible="{Binding HasProvider}"
-                                Content="{Binding Loc[Sync.SyncNow]}"
-                                IsEnabled="{Binding !IsBusy}"
-                                Command="{Binding TriggerSyncNowCommand}" />
-                    </WrapPanel>
+                        <!-- GitHub Secret Gist Config + Unlisted Warning Banner -->
+                        <StackPanel IsVisible="{Binding IsGitHubGist}" Spacing="12">
+                            <u:Banner Classes="Bordered"
+                                      Type="Warning"
+                                      Header="{Binding Loc[Sync.GistWarningTitle]}"
+                                      Content="{Binding Loc[Sync.GistWarningBody]}"
+                                      CanClose="False" />
 
-                    <TextBlock IsVisible="{Binding LastSyncSummary, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
-                               Text="{Binding LastSyncSummary}"
-                               Classes="WaipCaption" />
-                </StackPanel>
-            </Border>
+                            <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                                <TextBox u:FormItem.Label="{Binding Loc[Sync.GistId]}"
+                                         Watermark="32-hex-char gist id (optional)"
+                                         Text="{Binding GitHubGistId, Mode=TwoWay}" />
+                                <TextBox u:FormItem.Label="{Binding Loc[Sync.GistPat]}"
+                                         Classes="RevealPassword"
+                                         PasswordChar="•"
+                                         Watermark="{Binding Loc[Sync.VaultStoredHint]}"
+                                         Text="{Binding GitHubPatInput, Mode=TwoWay}" />
+                            </u:Form>
+                        </StackPanel>
 
-            <!-- Local JSON Export / Import -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="{Binding Loc[Sync.LocalSection]}" Classes="WaipSectionTitle" />
+                        <!-- E2E AES-256-GCM Encryption (single clean modal passphrase flow, zero duplicate inline box) -->
+                        <Border Classes="WaipSubtleCard" IsVisible="{Binding HasProvider}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="{Binding Loc[Sync.E2eSection]}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                    <TextBlock Text="{Binding Loc[Sync.E2eToggle]}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap" />
+                                    <ToggleSwitch Grid.Column="1"
+                                                  IsChecked="{Binding E2eEncryptionEnabled, Mode=TwoWay}" />
+                                </Grid>
 
-                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
-                        <Button Content="{Binding Loc[Sync.ExportJson]}"
-                                IsEnabled="{Binding !IsBusy}"
-                                Command="{Binding ExportLocalJsonCommand}" />
-                        <Button Content="{Binding Loc[Sync.ImportJson]}"
-                                IsEnabled="{Binding !IsBusy}"
-                                Command="{Binding ImportLocalJsonCommand}" />
-                    </WrapPanel>
+                                <StackPanel Spacing="8" IsVisible="{Binding E2eEncryptionEnabled}">
+                                    <TextBlock Text="{Binding Loc[Sync.E2eVaultStoredHint]}"
+                                               Classes="WaipCaption" />
+                                    <u:IconButton HorizontalAlignment="Left"
+                                                  Content="{Binding Loc[Sync.E2ePassphraseBtn]}"
+                                                  Command="{Binding OpenPassphraseDialogCommand}">
+                                        <u:IconButton.Icon>
+                                            <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconKey}" />
+                                        </u:IconButton.Icon>
+                                    </u:IconButton>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
 
-                    <TextBox AcceptsReturn="True"
-                             TextWrapping="Wrap"
-                             MinHeight="110"
-                             MaxHeight="220"
-                             Watermark="{Binding Loc[Sync.ImportPlaceholder]}"
-                             Text="{Binding JsonTransferText, Mode=TwoWay}" />
-                </StackPanel>
-            </Border>
+                        <!-- Sync Actions -->
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
+                            <u:IconButton Classes="Primary"
+                                          Theme="{DynamicResource SolidIconButton}"
+                                          IsLoading="{Binding IsBusy}"
+                                          Content="{Binding Loc[Sync.SaveTarget]}"
+                                          Command="{Binding SaveSyncConfigCommand}">
+                                <u:IconButton.Icon>
+                                    <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconSave}" />
+                                </u:IconButton.Icon>
+                            </u:IconButton>
+                            <u:IconButton IsVisible="{Binding HasProvider}"
+                                          IsLoading="{Binding IsBusy}"
+                                          Content="{Binding Loc[Sync.TestConnection]}"
+                                          Command="{Binding TestConnectionCommand}">
+                                <u:IconButton.Icon>
+                                    <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconGlobe}" />
+                                </u:IconButton.Icon>
+                            </u:IconButton>
+                            <u:IconButton IsVisible="{Binding HasProvider}"
+                                          IsLoading="{Binding IsBusy}"
+                                          Content="{Binding Loc[Sync.SyncNow]}"
+                                          Command="{Binding TriggerSyncNowCommand}">
+                                <u:IconButton.Icon>
+                                    <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconSync}" />
+                                </u:IconButton.Icon>
+                            </u:IconButton>
+                        </WrapPanel>
 
-            <!-- 5 Rolling Local Backups with u:PopConfirm Restore -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="{Binding Loc[Sync.BackupsSection]}" Classes="WaipSectionTitle" />
+                        <TextBlock IsVisible="{Binding LastSyncSummary, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                                   Text="{Binding LastSyncSummary}"
+                                   Classes="WaipCaption" />
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock IsVisible="{Binding HasNoBackups}"
-                               Text="{Binding Loc[Sync.BackupsEmpty]}"
-                               Classes="WaipCaption" />
+                <!-- Local JSON Export / Import -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{Binding Loc[Sync.LocalSection]}" Classes="WaipSectionTitle" />
 
-                    <ItemsControl ItemsSource="{Binding RollingBackups}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:BackupEntryItemViewModel">
-                                <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
-                                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding TimestampDisplay}" FontWeight="Medium" />
-                                            <TextBlock Text="{Binding BackupId}" Classes="WaipCaption WaipMono" />
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="1"
-                                                   Text="{Binding SizeDisplay}"
-                                                   Classes="WaipCaption"
-                                                   VerticalAlignment="Center" />
-                                        <u:PopConfirm Grid.Column="2"
-                                                      VerticalAlignment="Center"
-                                                      PopupHeader="{Binding Loc[Sync.RestoreConfirmHeader]}"
-                                                      PopupContent="{Binding Loc[Sync.RestoreConfirmBody]}"
-                                                      ConfirmCommand="{Binding RestoreCommand}">
-                                            <Button Content="{Binding Loc[Sync.RestoreBackup]}" />
-                                        </u:PopConfirm>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
+                            <Button Content="{Binding Loc[Sync.ExportJson]}"
+                                    IsEnabled="{Binding !IsBusy}"
+                                    Command="{Binding ExportLocalJsonCommand}" />
+                            <Button Content="{Binding Loc[Sync.ImportJson]}"
+                                    IsEnabled="{Binding !IsBusy}"
+                                    Command="{Binding ImportLocalJsonCommand}" />
+                        </WrapPanel>
+
+                        <TextBox AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 HorizontalAlignment="Stretch"
+                                 MinHeight="110"
+                                 MaxHeight="220"
+                                 Watermark="{Binding Loc[Sync.ImportPlaceholder]}"
+                                 Text="{Binding JsonTransferText, Mode=TwoWay}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 5 Rolling Local Backups with u:PopConfirm Restore -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{Binding Loc[Sync.BackupsSection]}" Classes="WaipSectionTitle" />
+
+                        <TextBlock IsVisible="{Binding HasNoBackups}"
+                                   Text="{Binding Loc[Sync.BackupsEmpty]}"
+                                   Classes="WaipCaption" />
+
+                        <ItemsControl ItemsSource="{Binding RollingBackups}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:BackupEntryItemViewModel">
+                                    <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="2">
+                                                    <TextBlock Text="{Binding TimestampDisplay}" FontWeight="Medium" />
+                                                    <Label Theme="{StaticResource TagLabel}"
+                                                           Classes="Grey"
+                                                           Content="{Binding SizeDisplay}" />
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding BackupId}" Classes="WaipCaption WaipMono" />
+                                            </StackPanel>
+                                            <u:PopConfirm Grid.Column="1"
+                                                          Classes="Warning"
+                                                          HandleAsyncCommand="True"
+                                                          VerticalAlignment="Center"
+                                                          PopupHeader="{Binding Loc[Sync.RestoreConfirmHeader]}"
+                                                          PopupContent="{Binding Loc[Sync.RestoreConfirmBody]}"
+                                                          ConfirmCommand="{Binding RestoreCommand}">
+                                                <Button Content="{Binding Loc[Sync.RestoreBackup]}" />
+                                            </u:PopConfirm>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

@@ -2,144 +2,181 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
-             xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.RulesView"
              x:DataType="vm:RulesViewModel">
-    <ScrollViewer Padding="20,18">
-        <StackPanel MaxWidth="960" Spacing="18">
-
-            <!-- Header -->
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-                <StackPanel Spacing="2">
+    <Grid RowDefinitions="Auto,*">
+        <!-- Sticky Top Header -->
+        <Border Grid.Row="0" Classes="WaipStickyHeader">
+            <Grid MaxWidth="960" HorizontalAlignment="Stretch" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Loc[Rules.Title]}" Classes="WaipPageTitle" />
                     <TextBlock Text="{Binding Loc[Rules.Subtitle]}" Classes="WaipCaption" />
                 </StackPanel>
-                <Button Grid.Column="1"
-                        VerticalAlignment="Center"
-                        Content="{Binding Loc[Common.Refresh]}"
-                        Command="{Binding RefreshCommand}" />
-                <Button Grid.Column="2"
-                        Classes="Primary"
-                        VerticalAlignment="Center"
-                        Content="{Binding Loc[Rules.NewRule]}"
-                        Command="{Binding CreateNewRuleCommand}" />
+                <WrapPanel Grid.Column="1"
+                           Orientation="Horizontal"
+                           ItemSpacing="8"
+                           LineSpacing="6"
+                           VerticalAlignment="Center">
+                    <u:IconButton Content="{Binding Loc[Common.Refresh]}"
+                                  Command="{Binding RefreshCommand}">
+                        <u:IconButton.Icon>
+                            <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconRefresh}" />
+                        </u:IconButton.Icon>
+                    </u:IconButton>
+                    <u:IconButton Classes="Primary"
+                                  Theme="{DynamicResource SolidIconButton}"
+                                  Content="{Binding Loc[Rules.NewRule]}"
+                                  Command="{Binding CreateNewRuleCommand}">
+                        <u:IconButton.Icon>
+                            <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconPlus}" />
+                        </u:IconButton.Icon>
+                    </u:IconButton>
+                </WrapPanel>
             </Grid>
+        </Border>
 
-            <!-- Custom Rules Section -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="*,240" ColumnSpacing="12">
+        <!-- Scrollable Content (zero ScrollViewer.Padding) -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel MaxWidth="960"
+                        HorizontalAlignment="Stretch"
+                        Margin="20,18,20,24"
+                        Spacing="16">
+
+                <!-- Custom Rules Section -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
                         <TextBlock Text="{Binding Loc[Rules.CustomRulesSection]}"
-                                   Classes="WaipSectionTitle"
-                                   VerticalAlignment="Center" />
-                        <TextBox Grid.Column="1"
-                                 Classes="ClearButton"
+                                   Classes="WaipSectionTitle" />
+
+                        <TextBox Classes="ClearButton"
+                                 HorizontalAlignment="Stretch"
                                  Watermark="{Binding Loc[Common.Search]}"
                                  Text="{Binding RuleSearchText, Mode=TwoWay}" />
-                    </Grid>
 
-                    <TextBlock IsVisible="{Binding HasNoRules}"
-                               Text="{Binding Loc[Rules.EmptyRules]}"
-                               Classes="WaipCaption"
-                               Margin="0,4" />
+                        <TextBlock IsVisible="{Binding HasNoRules}"
+                                   Text="{Binding Loc[Rules.EmptyRules]}"
+                                   Classes="WaipCaption"
+                                   Margin="0,4" />
 
-                    <ItemsControl ItemsSource="{Binding FilteredRules}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:RuleListItemViewModel">
-                                <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
-                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
-                                        <StackPanel Spacing="4" VerticalAlignment="Center">
-                                            <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
-                                                <TextBlock Text="{Binding DisplayTemplate}" FontWeight="SemiBold" />
-                                                <Border Classes="WaipTag">
-                                                    <TextBlock Text="{Binding Platform, Converter={x:Static conv:WaipConverters.PlatformKindToLabel}}"
-                                                               FontSize="11" />
-                                                </Border>
-                                                <Border Classes="WaipTag">
-                                                    <TextBlock Text="{Binding Tier, Converter={x:Static conv:WaipConverters.PriorityTierToLabel}}"
-                                                               FontSize="11" />
-                                                </Border>
+                        <ListBox Classes="WaipCardList"
+                                 ItemsSource="{Binding FilteredRules}"
+                                 IsVisible="{Binding !HasNoRules}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:RuleListItemViewModel">
+                                    <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                                <StackPanel Spacing="4" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayTemplate}"
+                                                               FontWeight="SemiBold"
+                                                               TextWrapping="Wrap" />
+                                                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                                                        <Label Theme="{StaticResource TagLabel}"
+                                                               Classes="Grey"
+                                                               Content="{Binding PlatformLabel}" />
+                                                        <Label Theme="{StaticResource TagLabel}"
+                                                               Classes="Blue"
+                                                               Content="{Binding TierLabel}" />
+                                                    </WrapPanel>
+                                                    <TextBlock Text="{Binding TargetPlatformId}"
+                                                               Classes="WaipCaption WaipMono" />
+                                                </StackPanel>
+
+                                                <ToggleSwitch Grid.Column="1"
+                                                              VerticalAlignment="Center"
+                                                              IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
+                                            </Grid>
+
+                                            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6">
+                                                <Button Content="{Binding Loc[Common.Edit]}"
+                                                        Command="{Binding EditCommand}" />
+
+                                                <u:PopConfirm Classes="Error"
+                                                              HandleAsyncCommand="True"
+                                                              PopupHeader="{Binding Loc[Rules.DeleteConfirmHeader]}"
+                                                              PopupContent="{Binding Loc[Rules.DeleteConfirmBody]}"
+                                                              ConfirmCommand="{Binding DeleteCommand}">
+                                                    <Button Classes="Danger"
+                                                            Content="{Binding Loc[Common.Delete]}" />
+                                                </u:PopConfirm>
                                             </WrapPanel>
-                                            <TextBlock Text="{Binding TargetPlatformId}" Classes="WaipCaption WaipMono" />
                                         </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
 
-                                        <ToggleSwitch Grid.Column="1"
-                                                      VerticalAlignment="Center"
-                                                      IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
-
-                                        <Button Grid.Column="2"
-                                                VerticalAlignment="Center"
-                                                Content="{Binding Loc[Common.Edit]}"
-                                                Command="{Binding EditCommand}" />
-
-                                        <u:PopConfirm Grid.Column="3"
-                                                      VerticalAlignment="Center"
-                                                      PopupHeader="{Binding Loc[Rules.DeleteConfirmHeader]}"
-                                                      PopupContent="{Binding Loc[Rules.DeleteConfirmBody]}"
-                                                      ConfirmCommand="{Binding DeleteCommand}">
-                                            <Button Classes="Danger"
-                                                    Content="{Binding Loc[Common.Delete]}" />
-                                        </u:PopConfirm>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </Border>
-
-            <!-- Running / Installed App Picker (filters LauncherIgnoreList + u:DisableContainer for HardSensitiveDenylist) -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="*,240" ColumnSpacing="12">
-                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                <!-- Running / Installed App Picker (virtualized ListBox, stretched, filters LauncherIgnoreList + u:DisableContainer) -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="2">
                             <TextBlock Text="{Binding Loc[Rules.AppPickerSection]}" Classes="WaipSectionTitle" />
                             <TextBlock Text="{Binding LauncherFilteredSummary}" Classes="WaipCaption" />
                         </StackPanel>
-                        <TextBox Grid.Column="1"
-                                 Classes="ClearButton"
+
+                        <TextBox Classes="ClearButton"
+                                 HorizontalAlignment="Stretch"
                                  Watermark="{Binding Loc[Common.Search]}"
                                  Text="{Binding AppSearchText, Mode=TwoWay}" />
-                    </Grid>
 
-                    <u:LoadingContainer IsLoading="{Binding IsLoading}">
-                        <u:SelectionList ItemsSource="{Binding FilteredApps}">
-                            <u:SelectionList.ItemTemplate>
-                                <DataTemplate x:DataType="vm:SelectableAppItemViewModel">
-                                    <Border Padding="8,6">
-                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-                                            <StackPanel VerticalAlignment="Center" Spacing="2">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="Medium" />
-                                                    <u:Badge IsVisible="{Binding IsCurrentlyRunning}"
-                                                             Header="{Binding Loc[Rules.RunningBadge]}" />
+                        <u:LoadingContainer IsLoading="{Binding IsLoading}"
+                                            HorizontalContentAlignment="Stretch"
+                                            VerticalContentAlignment="Stretch">
+                            <ListBox Classes="WaipCardList"
+                                     ItemsSource="{Binding FilteredApps}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SelectableAppItemViewModel">
+                                        <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
+                                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                                                <StackPanel VerticalAlignment="Center" Spacing="3">
+                                                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                                                        <TextBlock Text="{Binding DisplayName}"
+                                                                   FontWeight="Medium"
+                                                                   TextWrapping="Wrap"
+                                                                   VerticalAlignment="Center" />
+                                                        <Label IsVisible="{Binding IsCurrentlyRunning}"
+                                                               Theme="{StaticResource TagLabel}"
+                                                               Classes="Green"
+                                                               Content="{Binding Loc[Rules.RunningBadge]}" />
+                                                        <Label IsVisible="{Binding HasMatchedPreset}"
+                                                               Theme="{StaticResource TagLabel}"
+                                                               Classes="Blue"
+                                                               Content="{Binding Loc[Rules.MatchedPresetBadge]}" />
+                                                        <Label IsVisible="{Binding HasCustomRule}"
+                                                               Theme="{StaticResource TagLabel}"
+                                                               Classes="Purple"
+                                                               Content="{Binding Loc[Rules.ConfiguredBadge]}" />
+                                                    </WrapPanel>
+                                                    <TextBlock Text="{Binding PlatformId}"
+                                                               Classes="WaipCaption WaipMono" />
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding PlatformId}" Classes="WaipCaption WaipMono" />
-                                            </StackPanel>
 
-                                            <PathIcon Grid.Column="1"
-                                                      IsVisible="{Binding IsBlockedByHardDenylist}"
-                                                      Width="16"
-                                                      Height="16"
-                                                      VerticalAlignment="Center"
-                                                      Data="{StaticResource WaipIconShieldLock}"
-                                                      Foreground="{DynamicResource SemiColorDanger}" />
+                                                <PathIcon Grid.Column="1"
+                                                          IsVisible="{Binding IsBlockedByHardDenylist}"
+                                                          Width="16"
+                                                          Height="16"
+                                                          VerticalAlignment="Center"
+                                                          Data="{StaticResource WaipIconShieldLock}"
+                                                          Foreground="{DynamicResource SemiColorDanger}" />
 
-                                            <u:DisableContainer Grid.Column="2"
-                                                                DisabledTip="{Binding DeniedTooltip}"
-                                                                VerticalAlignment="Center">
-                                                <Button IsEnabled="{Binding CanAdd}"
-                                                        Content="{Binding Loc[Rules.AddFromApp]}"
-                                                        Command="{Binding AddCommand}" />
-                                            </u:DisableContainer>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </u:SelectionList.ItemTemplate>
-                        </u:SelectionList>
-                    </u:LoadingContainer>
-                </StackPanel>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                                                <u:DisableContainer Grid.Column="2"
+                                                                    DisabledTip="{Binding DeniedTooltip}"
+                                                                    VerticalAlignment="Center">
+                                                    <Button IsEnabled="{Binding CanAdd}"
+                                                            Content="{Binding Loc[Rules.AddFromApp]}"
+                                                            Command="{Binding AddCommand}" />
+                                                </u:DisableContainer>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </u:LoadingContainer>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

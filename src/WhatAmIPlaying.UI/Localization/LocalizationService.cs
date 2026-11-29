@@ -51,6 +51,31 @@ public sealed class LocalizationService : ObservableObject
         }
     }
 
+    public string GetCategoryLabel(string? category) =>
+        category?.Trim().ToLowerInvariant() switch
+        {
+            "game" => Get("Presets.Category.Game"),
+            "emulator" => Get("Presets.Category.Emulator"),
+            "creative" => Get("Presets.Category.Creative"),
+            "dev" => Get("Presets.Category.Dev"),
+            _ => Get("Presets.Category.All")
+        };
+
+    public string GetPriorityTierLabel(Core.Domain.PriorityTier tier) => tier switch
+    {
+        Core.Domain.PriorityTier.Media => Get("Tier.Media"),
+        Core.Domain.PriorityTier.WhitelistedApp => Get("Tier.WhitelistedApp"),
+        Core.Domain.PriorityTier.NonSteamGame => Get("Tier.NonSteamGame"),
+        Core.Domain.PriorityTier.RealSteamGame => Get("Tier.RealSteamGame"),
+        _ => Get("Tier.Idle")
+    };
+
+    public string GetTrackingModeLabel(Core.Domain.TrackingMode mode) => mode switch
+    {
+        Core.Domain.TrackingMode.ProcessLifetime => Get("Tracking.ProcessLifetime"),
+        _ => Get("Tracking.ForegroundOnly")
+    };
+
     public void SetLanguage(string? languageCode)
     {
         string resolved = ResolveLanguageCode(languageCode);
@@ -95,6 +120,8 @@ public sealed class LocalizationService : ObservableObject
         ["Nav.Settings"] = "设置与日志",
         ["Nav.More"] = "更多",
         ["Nav.Onboarding"] = "初始引导",
+        ["Nav.CollapseSidebar"] = "收起侧边栏",
+        ["Nav.ExpandSidebar"] = "展开侧边栏",
 
         // Common Actions
         ["Common.Save"] = "保存",
@@ -107,6 +134,7 @@ public sealed class LocalizationService : ObservableObject
         ["Common.Refresh"] = "刷新",
         ["Common.Copy"] = "复制",
         ["Common.Copied"] = "已复制到剪贴板",
+        ["Common.CopyFailed"] = "复制到剪贴板失败",
         ["Common.Back"] = "上一步",
         ["Common.Next"] = "下一步",
         ["Common.Finish"] = "完成设置",
@@ -121,6 +149,7 @@ public sealed class LocalizationService : ObservableObject
         ["Common.No"] = "否",
         ["Common.Close"] = "关闭",
         ["Common.Saved"] = "配置已保存",
+        ["Common.UnsavedChanges"] = "有未保存更改",
         ["Common.OperationFailed"] = "操作失败：{0}",
 
         // 8-State Visual Grammar
@@ -167,8 +196,9 @@ public sealed class LocalizationService : ObservableObject
         ["Onboarding.Step2.Desc"] = "按本地化名称勾选预设",
         ["Onboarding.Step3.Title"] = "最小权限激活",
         ["Onboarding.Step3.Desc"] = "按需授权，拒绝过度索权",
-        ["Onboarding.Auth.QrTab"] = "二维码扫码登录",
-        ["Onboarding.Auth.CredTab"] = "账号 + Steam Guard 推送",
+        ["Onboarding.Auth.QrTab"] = "二维码扫码",
+        ["Onboarding.Auth.CredTab"] = "账号密码 / 令牌",
+        ["Onboarding.Auth.EmptyCredentials"] = "请输入 Steam 账户名和密码。",
         ["Onboarding.Auth.QrHint"] = "使用手机 Steam App 扫描下方二维码，无需输入密码。",
         ["Onboarding.Auth.QrLoading"] = "正在连接 Steam 获取二维码...",
         ["Onboarding.Auth.QrReadyStatus"] = "二维码已就绪 · 每 30 秒自动刷新",
@@ -233,8 +263,15 @@ public sealed class LocalizationService : ObservableObject
         ["Dashboard.PauseIndefinite"] = "持续暂停",
         ["Dashboard.ResumeSync"] = "恢复同步",
         ["Dashboard.ForceClear"] = "立即清空状态",
+        ["Dashboard.PresenceCleared"] = "已清空 Steam 状态",
+        ["Dashboard.PausedUntil"] = "隐私暂停中 · 至 {0}（剩余约 {1} 分钟）",
+        ["Dashboard.PausedIndefinitely"] = "隐私暂停中 · 持续暂停直到手动恢复",
         ["Dashboard.ConfirmPauseHeader"] = "确认进入隐私暂停？",
         ["Dashboard.ConfirmPauseBody"] = "将立即清空 Steam 上的非 Steam 状态并暂停所有匹配。",
+        ["Dashboard.ConfirmPause1hHeader"] = "确认暂停 1 小时？",
+        ["Dashboard.ConfirmPause1hBody"] = "将立即清空 Steam 状态并暂停所有匹配 1 小时，随时可手动恢复。",
+        ["Dashboard.ConfirmPauseIndefHeader"] = "确认持续隐私暂停？",
+        ["Dashboard.ConfirmPauseIndefBody"] = "将立即清空 Steam 状态并保持暂停，直到你手动点击「恢复同步」。",
         ["Dashboard.ConfirmClearHeader"] = "确认立即清空 Steam 状态？",
         ["Dashboard.ConfirmClearBody"] = "将立即发送清空报文，不会修改你的规则配置。",
         ["Dashboard.InspectorShortcutTitle"] = "为何未显示我的游戏？",
@@ -270,6 +307,57 @@ public sealed class LocalizationService : ObservableObject
         ["Inspector.DebounceRunning"] = "防抖进行中：{0:F1}s / {1:F0}s（防止瞬时切窗刷屏）",
         ["Inspector.HoldingCall"] = "来电暂挂保护中（最多保持 45 秒，无需通话权限）",
         ["Inspector.HoldingQuickSwitch"] = "全屏速切暂挂保护中（切回聊天软件 20 秒内不断游戏状态）",
+        ["Inspector.Idle.Active"] = "活跃",
+        ["Inspector.Idle.UserInputIdle"] = "输入闲置 (AFK)",
+        ["Inspector.Idle.SessionLocked"] = "系统已锁屏",
+        ["Inspector.Idle.DisplayOffIdle"] = "息屏闲置",
+        ["Inspector.Idle.ScreenOff"] = "息屏宽限中",
+        ["Inspector.Idle.SystemSuspending"] = "系统休眠中",
+        ["Inspector.Idle.StandbySleeping"] = "息屏待机断开",
+        ["Inspector.Idle.ScreenOffMediaOnly"] = "息屏仅音乐模式",
+        ["Inspector.Stage1.Foreground"] = "{0} ({1}) · 电源态：{2}",
+        ["Inspector.Stage1.Media"] = "媒体源：{0} · 电源态：{1}",
+        ["Inspector.Stage1.Idle"] = "电源态：{0}（{1:F0} 秒）",
+        ["Inspector.Stage2.HardDenied"] = "已被不可覆写的隐私硬屏蔽名单拦截",
+        ["Inspector.Stage2.SensitiveTitle"] = "已被敏感 / 无痕窗口标题护栏拦截",
+        ["Inspector.Stage2.IgnoredLauncher"] = "已由启动器过滤名单自动排除（26 个启动器）",
+        ["Inspector.Stage2.Passed"] = "已通过隐私护栏与启动器门禁",
+        ["Inspector.Stage3.Matched"] = "{0} → 「{1}」（{2}）",
+        ["Inspector.Stage3.Faulted"] = "规则异常：{0}",
+        ["Inspector.Stage3.FaultDefault"] = "正则校验失败或超时",
+        ["Inspector.Stage3.NoMatch"] = "无启用规则命中 {0}",
+        ["Inspector.Stage4.Settled"] = "已稳定（当前无防抖或暂挂计时）",
+        ["Inspector.Stage5.Detail"] = "{0} · Steam：{1} · {2}",
+        ["Inspector.Stage5.PassiveOfflineSuffix"] = "（会话离线 · 被动静默）",
+        ["Inspector.Steam.Connected"] = "已连接",
+        ["Inspector.Steam.Offline"] = "未连接",
+        ["Inspector.Echo.Fallback"] = "兼容降级（game_name）",
+        ["Inspector.Echo.Verified"] = "已验证 ModID（0x5741）",
+        ["Inspector.Echo.Unverified"] = "待验证",
+        ["Inspector.Verdict.NoActivity"] = "无活动检测",
+        ["Inspector.Verdict.HardDenied"] = "隐私硬屏蔽",
+        ["Inspector.Verdict.SensitiveTitle"] = "敏感标题屏蔽",
+        ["Inspector.Verdict.IgnoredLauncher"] = "启动器已忽略",
+        ["Inspector.Verdict.PrivacyPaused"] = "隐私暂停中",
+        ["Inspector.Verdict.NoRuleMatched"] = "未命中规则",
+        ["Inspector.Verdict.RuleFaulted"] = "规则异常",
+        ["Inspector.Verdict.MatchedRule"] = "已命中规则",
+        ["Inspector.Verdict.MatchedMedia"] = "已命中音乐媒体",
+        ["Inspector.Arb.Disconnected"] = "未连接",
+        ["Inspector.Arb.YieldedRealGame"] = "已让位正版游戏",
+        ["Inspector.Arb.Idle"] = "空闲待机",
+        ["Inspector.Arb.ActiveOwner"] = "本机主控广播",
+        ["Inspector.Arb.YieldedToPeer"] = "已让位对端设备",
+        ["Inspector.Arb.StandbySuffix"] = "（息屏待机断开）",
+        ["Inspector.Persona.Unknown"] = "未知",
+        ["Inspector.Persona.Offline"] = "离线",
+        ["Inspector.Persona.Online"] = "在线",
+        ["Inspector.Persona.Invisible"] = "隐身",
+        ["Inspector.PersonaPolicy.PassiveOnly"] = "被动静默",
+        ["Inspector.PersonaPolicy.AutoOnline"] = "上报自动上线",
+        ["Inspector.Peer.ExternalShortcut"] = "手动 Steam 快捷方式",
+        ["Inspector.Peer.Unknown"] = "对端设备",
+        ["Inspector.RealGame.Local"] = "本机",
 
         // Rules
         ["Rules.Title"] = "自定义规则与运行应用",
@@ -303,6 +391,14 @@ public sealed class LocalizationService : ObservableObject
         ["Rules.SteamPreviewSubtitle"] = "正在玩非 Steam 游戏",
         ["Rules.DeleteConfirmHeader"] = "删除此自定义规则？",
         ["Rules.DeleteConfirmBody"] = "将写入 90 天同步墓碑，避免多端同步时旧规则回流。",
+        ["Rules.Validation.TargetIdRequired"] = "请输入进程名或包名（如 yuanshen.exe / com.mihoyo.genshinimpact）。",
+        ["Rules.Validation.TemplateRequired"] = "请输入展示文案模板（不能为空，可使用 {app}）。",
+        ["Rules.BrowserLockedNotice"] = "检测到常见浏览器：为保护隐私，已自动锁定为「仅前台可见」并禁用原始窗口标题 {title}。",
+        ["Rules.Utf8OverLimitWarning"] = "超出 Steam 字节或字素上限，发送时将按字素簇安全截断。",
+        ["Rules.MatchedPresetBadge"] = "已有预设",
+        ["Rules.ConfiguredBadge"] = "已有规则",
+        ["Rules.DeletedToast"] = "已删除自定义规则（已写入 90 天同步墓碑）",
+        ["Rules.RegexTimeout"] = "正则匹配超时（超过 {0:F0}ms 限制）",
 
         // Presets
         ["Presets.Title"] = "内置预设规则库（73 项）",
@@ -345,6 +441,10 @@ public sealed class LocalizationService : ObservableObject
         ["Music.ScreenOffWarningTitle"] = "功耗与 Doze 提醒",
         ["Music.ScreenOffWarningBody"] = "默认情况下，Android 息屏 60 秒后会清空状态并干净断开 Steam（夜间 ~0% 耗电）。开启锁屏听歌需授予「电池无限制」白名单，Doze 深度休眠期间仍会自动暂停重连以防耗电风暴。",
         ["Music.RequestBatteryExempt"] = "申请电池优化白名单",
+        ["Music.CuratedListExpander"] = "查看内置精选音乐播放器名单",
+        ["Music.HardDeniedRemovedToast"] = "已自动移除受隐私保护的硬屏蔽项：{0}",
+        ["Music.AndroidNotifAccessLabel"] = "通知使用权（读取媒体会话）",
+        ["Music.AndroidBatteryLabel"] = "电池无限制白名单",
 
         // Sync & Backup
         ["Sync.Title"] = "端到端加密同步与备份",
@@ -382,6 +482,11 @@ public sealed class LocalizationService : ObservableObject
         ["Sync.RestoreBackup"] = "回滚恢复",
         ["Sync.RestoreConfirmHeader"] = "确认恢复此配置备份？",
         ["Sync.RestoreConfirmBody"] = "当前配置将被该备份覆盖，并保留一份新的回滚快照。",
+        ["Sync.VaultStoredHint"] = "留空则保留系统安全保险库中已保存的凭据",
+        ["Sync.E2eVaultStoredHint"] = "口令仅保存在系统安全保险库（DPAPI / AndroidKeyStore），点击右侧按钮可设置或更换。",
+        ["Sync.LastSyncAt"] = "上次同步：{0}",
+        ["Sync.ImportEmptyWarning"] = "请先粘贴导出的配置 JSON 内容后再导入。",
+        ["Sync.RestoredToast"] = "已从所选备份恢复配置",
 
         // Settings & Diagnostics
         ["Settings.Title"] = "设置与脱敏诊断日志",
@@ -428,7 +533,21 @@ public sealed class LocalizationService : ObservableObject
         ["Settings.SignOutConfirmBody"] = "将清空在线状态、断开 Steam 连接并安全抹除本机加密保存的刷新令牌。",
         ["Settings.ShutdownDaemon"] = "完全退出后台服务",
         ["Settings.ShutdownConfirmHeader"] = "确认停止后台守护进程？",
-        ["Settings.ShutdownConfirmBody"] = "退出后将停止状态监控与 Steam 同步，直到下次手动启动。"
+        ["Settings.ShutdownConfirmBody"] = "退出后将停止状态监控与 Steam 同步，直到下次手动启动。",
+        ["Settings.UiLanguage.Auto"] = "跟随系统",
+        ["Settings.UiLanguage.ZhCn"] = "简体中文",
+        ["Settings.UiLanguage.EnUs"] = "English",
+        ["Settings.BroadcastLanguage.ZhCn"] = "简体中文 (zh-CN)",
+        ["Settings.BroadcastLanguage.EnUs"] = "English (en-US)",
+        ["Settings.BroadcastLanguage.JaJp"] = "日本語 (ja-JP)",
+        ["Settings.WarnErrorOnly"] = "仅显示警告与错误",
+        ["Settings.LogsEmpty"] = "当前筛选条件下暂无诊断日志。",
+        ["Settings.Field.Version"] = "当前版本",
+        ["Settings.Field.Device"] = "设备型号",
+        ["Settings.Field.UsageAccess"] = "使用情况访问",
+        ["Settings.Field.BatteryUnrestricted"] = "电池无限制",
+        ["Settings.Field.HibernationExempt"] = "休眠豁免",
+        ["Settings.UpdateUnavailable"] = "当前运行环境暂不支持在线检查更新。"
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private static readonly FrozenDictionary<string, string> EnUs = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -445,6 +564,8 @@ public sealed class LocalizationService : ObservableObject
         ["Nav.Settings"] = "Settings & Logs",
         ["Nav.More"] = "More",
         ["Nav.Onboarding"] = "Setup Wizard",
+        ["Nav.CollapseSidebar"] = "Collapse sidebar",
+        ["Nav.ExpandSidebar"] = "Expand sidebar",
 
         // Common Actions
         ["Common.Save"] = "Save",
@@ -457,6 +578,7 @@ public sealed class LocalizationService : ObservableObject
         ["Common.Refresh"] = "Refresh",
         ["Common.Copy"] = "Copy",
         ["Common.Copied"] = "Copied to clipboard",
+        ["Common.CopyFailed"] = "Failed to copy to clipboard",
         ["Common.Back"] = "Back",
         ["Common.Next"] = "Next",
         ["Common.Finish"] = "Finish Setup",
@@ -471,6 +593,7 @@ public sealed class LocalizationService : ObservableObject
         ["Common.No"] = "No",
         ["Common.Close"] = "Close",
         ["Common.Saved"] = "Settings saved",
+        ["Common.UnsavedChanges"] = "Unsaved changes",
         ["Common.OperationFailed"] = "Operation failed: {0}",
 
         // 8-State Visual Grammar
@@ -517,8 +640,9 @@ public sealed class LocalizationService : ObservableObject
         ["Onboarding.Step2.Desc"] = "Localized presets",
         ["Onboarding.Step3.Title"] = "Activate",
         ["Onboarding.Step3.Desc"] = "Minimal permissions",
-        ["Onboarding.Auth.QrTab"] = "QR Code Scan",
-        ["Onboarding.Auth.CredTab"] = "Steam Guard Push / Code",
+        ["Onboarding.Auth.QrTab"] = "QR Code",
+        ["Onboarding.Auth.CredTab"] = "Password / Guard",
+        ["Onboarding.Auth.EmptyCredentials"] = "Please enter your Steam account name and password.",
         ["Onboarding.Auth.QrHint"] = "Scan this QR code with the Steam Mobile App — no password needed.",
         ["Onboarding.Auth.QrLoading"] = "Connecting to Steam for QR code...",
         ["Onboarding.Auth.QrReadyStatus"] = "QR code ready · Rotates every 30s",
@@ -583,8 +707,15 @@ public sealed class LocalizationService : ObservableObject
         ["Dashboard.PauseIndefinite"] = "Pause Indefinitely",
         ["Dashboard.ResumeSync"] = "Resume Sync",
         ["Dashboard.ForceClear"] = "Clear Now",
+        ["Dashboard.PresenceCleared"] = "Steam presence cleared",
+        ["Dashboard.PausedUntil"] = "Privacy paused · until {0} (~{1} min left)",
+        ["Dashboard.PausedIndefinitely"] = "Privacy paused · indefinitely until resumed",
         ["Dashboard.ConfirmPauseHeader"] = "Enable Privacy Pause?",
         ["Dashboard.ConfirmPauseBody"] = "This immediately clears your Steam presence and suspends rule matching.",
+        ["Dashboard.ConfirmPause1hHeader"] = "Pause for 1 hour?",
+        ["Dashboard.ConfirmPause1hBody"] = "Clears your Steam presence and suspends matching for 1 hour. You can resume anytime.",
+        ["Dashboard.ConfirmPauseIndefHeader"] = "Pause indefinitely?",
+        ["Dashboard.ConfirmPauseIndefBody"] = "Clears your Steam presence and stays paused until you click Resume Sync.",
         ["Dashboard.ConfirmClearHeader"] = "Clear Steam presence now?",
         ["Dashboard.ConfirmClearBody"] = "Sends an immediate clear packet without modifying any rules.",
         ["Dashboard.InspectorShortcutTitle"] = "Why isn't my game showing?",
@@ -620,6 +751,57 @@ public sealed class LocalizationService : ObservableObject
         ["Inspector.DebounceRunning"] = "Debouncing: {0:F1}s / {1:F0}s (prevents rapid alt-tab flicker)",
         ["Inspector.HoldingCall"] = "Holding game during phone call (up to 45s, zero call permissions)",
         ["Inspector.HoldingQuickSwitch"] = "Holding game during quick app switch (up to 20s)",
+        ["Inspector.Idle.Active"] = "Active",
+        ["Inspector.Idle.UserInputIdle"] = "Input Idle (AFK)",
+        ["Inspector.Idle.SessionLocked"] = "Session Locked",
+        ["Inspector.Idle.DisplayOffIdle"] = "Display Off Idle",
+        ["Inspector.Idle.ScreenOff"] = "Screen Off Grace",
+        ["Inspector.Idle.SystemSuspending"] = "System Suspending",
+        ["Inspector.Idle.StandbySleeping"] = "Standby Sleeping",
+        ["Inspector.Idle.ScreenOffMediaOnly"] = "Screen-Off Media Only",
+        ["Inspector.Stage1.Foreground"] = "{0} ({1}) · Power: {2}",
+        ["Inspector.Stage1.Media"] = "Media: {0} · Power: {1}",
+        ["Inspector.Stage1.Idle"] = "Power: {0} ({1:F0}s)",
+        ["Inspector.Stage2.HardDenied"] = "Blocked by non-overridable HardSensitiveDenylist",
+        ["Inspector.Stage2.SensitiveTitle"] = "Blocked by sensitive/incognito window title gate",
+        ["Inspector.Stage2.IgnoredLauncher"] = "Filtered by LauncherIgnoreList (26 game launchers)",
+        ["Inspector.Stage2.Passed"] = "Passed privacy & launcher gates",
+        ["Inspector.Stage3.Matched"] = "{0} -> \"{1}\" ({2})",
+        ["Inspector.Stage3.Faulted"] = "Rule fault: {0}",
+        ["Inspector.Stage3.FaultDefault"] = "Regex validation/timeout",
+        ["Inspector.Stage3.NoMatch"] = "No enabled rule matches {0}",
+        ["Inspector.Stage4.Settled"] = "Settled (no active debounce or transient hold)",
+        ["Inspector.Stage5.Detail"] = "{0} · Steam: {1} · {2}",
+        ["Inspector.Stage5.PassiveOfflineSuffix"] = " (Session Offline · PassiveOnly)",
+        ["Inspector.Steam.Connected"] = "Connected",
+        ["Inspector.Steam.Offline"] = "Offline",
+        ["Inspector.Echo.Fallback"] = "Fallback (game_name)",
+        ["Inspector.Echo.Verified"] = "Verified ModID (0x5741)",
+        ["Inspector.Echo.Unverified"] = "Unverified",
+        ["Inspector.Verdict.NoActivity"] = "No activity detected",
+        ["Inspector.Verdict.HardDenied"] = "Blocked by hard denylist",
+        ["Inspector.Verdict.SensitiveTitle"] = "Blocked by sensitive title",
+        ["Inspector.Verdict.IgnoredLauncher"] = "Ignored launcher",
+        ["Inspector.Verdict.PrivacyPaused"] = "Privacy paused",
+        ["Inspector.Verdict.NoRuleMatched"] = "No rule matched",
+        ["Inspector.Verdict.RuleFaulted"] = "Rule faulted",
+        ["Inspector.Verdict.MatchedRule"] = "Matched rule",
+        ["Inspector.Verdict.MatchedMedia"] = "Matched media",
+        ["Inspector.Arb.Disconnected"] = "Disconnected",
+        ["Inspector.Arb.YieldedRealGame"] = "Yielded to real Steam game",
+        ["Inspector.Arb.Idle"] = "Idle",
+        ["Inspector.Arb.ActiveOwner"] = "Active owner",
+        ["Inspector.Arb.YieldedToPeer"] = "Yielded to peer",
+        ["Inspector.Arb.StandbySuffix"] = " (Standby Sleeping)",
+        ["Inspector.Persona.Unknown"] = "Unknown",
+        ["Inspector.Persona.Offline"] = "Offline",
+        ["Inspector.Persona.Online"] = "Online",
+        ["Inspector.Persona.Invisible"] = "Invisible",
+        ["Inspector.PersonaPolicy.PassiveOnly"] = "Passive Only",
+        ["Inspector.PersonaPolicy.AutoOnline"] = "Auto-Online",
+        ["Inspector.Peer.ExternalShortcut"] = "Manual Steam Shortcut",
+        ["Inspector.Peer.Unknown"] = "Peer Device",
+        ["Inspector.RealGame.Local"] = "Local",
 
         // Rules
         ["Rules.Title"] = "Custom Rules & App Picker",
@@ -653,6 +835,14 @@ public sealed class LocalizationService : ObservableObject
         ["Rules.SteamPreviewSubtitle"] = "In non-Steam game",
         ["Rules.DeleteConfirmHeader"] = "Delete custom rule?",
         ["Rules.DeleteConfirmBody"] = "Records a 90-day tombstone so synced devices do not resurrect it.",
+        ["Rules.Validation.TargetIdRequired"] = "Please enter a process or package ID (e.g. yuanshen.exe or com.mihoyo.genshinimpact).",
+        ["Rules.Validation.TemplateRequired"] = "Please enter a display template (cannot be empty; you may use {app}).",
+        ["Rules.BrowserLockedNotice"] = "Browser detected: locked to Foreground Only with raw {title} disabled for browsing privacy.",
+        ["Rules.Utf8OverLimitWarning"] = "Exceeds Steam byte or grapheme limit and will be safely truncated.",
+        ["Rules.MatchedPresetBadge"] = "Preset",
+        ["Rules.ConfiguredBadge"] = "Rule",
+        ["Rules.DeletedToast"] = "Custom rule deleted (90-day sync tombstone recorded)",
+        ["Rules.RegexTimeout"] = "Regex match timed out ({0:F0}ms limit)",
 
         // Presets
         ["Presets.Title"] = "Built-In Preset Catalog (73)",
@@ -695,6 +885,10 @@ public sealed class LocalizationService : ObservableObject
         ["Music.ScreenOffWarningTitle"] = "Battery & Doze Notice",
         ["Music.ScreenOffWarningBody"] = "By default, Android clears presence and cleanly disconnects 60s after screen-off (~0% overnight drain). Opting in requires Battery Unrestricted exemption and still pauses reconnects during Doze.",
         ["Music.RequestBatteryExempt"] = "Request Battery Exemption",
+        ["Music.CuratedListExpander"] = "View built-in curated music players",
+        ["Music.HardDeniedRemovedToast"] = "Automatically removed privacy-blocked entries: {0}",
+        ["Music.AndroidNotifAccessLabel"] = "Notification Access (Media Sessions)",
+        ["Music.AndroidBatteryLabel"] = "Battery Unrestricted",
 
         // Sync & Backup
         ["Sync.Title"] = "Encrypted Sync & Backups",
@@ -732,6 +926,11 @@ public sealed class LocalizationService : ObservableObject
         ["Sync.RestoreBackup"] = "Restore",
         ["Sync.RestoreConfirmHeader"] = "Restore this config backup?",
         ["Sync.RestoreConfirmBody"] = "Replaces your active rules/settings with this snapshot and saves a fresh backup first.",
+        ["Sync.VaultStoredHint"] = "Leave blank to keep secret already stored in OS vault",
+        ["Sync.E2eVaultStoredHint"] = "Passphrase is stored in your OS vault (DPAPI / AndroidKeyStore). Use the button to set or update.",
+        ["Sync.LastSyncAt"] = "Last sync: {0}",
+        ["Sync.ImportEmptyWarning"] = "Paste exported config JSON into the box before importing.",
+        ["Sync.RestoredToast"] = "Configuration restored from backup",
 
         // Settings & Diagnostics
         ["Settings.Title"] = "Settings & Sanitized Diagnostics",
@@ -778,6 +977,20 @@ public sealed class LocalizationService : ObservableObject
         ["Settings.SignOutConfirmBody"] = "Clears presence, disconnects from Steam CM, and removes your encrypted refresh token from this device.",
         ["Settings.ShutdownDaemon"] = "Exit Background Daemon",
         ["Settings.ShutdownConfirmHeader"] = "Stop the background daemon?",
-        ["Settings.ShutdownConfirmBody"] = "Stops activity monitoring and Steam presence sync until launched again."
+        ["Settings.ShutdownConfirmBody"] = "Stops activity monitoring and Steam presence sync until launched again.",
+        ["Settings.UiLanguage.Auto"] = "System Default",
+        ["Settings.UiLanguage.ZhCn"] = "简体中文",
+        ["Settings.UiLanguage.EnUs"] = "English",
+        ["Settings.BroadcastLanguage.ZhCn"] = "Simplified Chinese (zh-CN)",
+        ["Settings.BroadcastLanguage.EnUs"] = "English (en-US)",
+        ["Settings.BroadcastLanguage.JaJp"] = "Japanese (ja-JP)",
+        ["Settings.WarnErrorOnly"] = "Warnings & Errors only",
+        ["Settings.LogsEmpty"] = "No diagnostic events match the current filter.",
+        ["Settings.Field.Version"] = "Version",
+        ["Settings.Field.Device"] = "Device",
+        ["Settings.Field.UsageAccess"] = "Usage Access",
+        ["Settings.Field.BatteryUnrestricted"] = "Battery Unrestricted",
+        ["Settings.Field.HibernationExempt"] = "Hibernation Exempt",
+        ["Settings.UpdateUnavailable"] = "Update check is unavailable on this host."
     }.ToFrozenDictionary(StringComparer.Ordinal);
 }

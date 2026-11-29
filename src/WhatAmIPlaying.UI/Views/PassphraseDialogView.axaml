@@ -5,35 +5,61 @@
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.PassphraseDialogView"
              x:DataType="vm:PassphraseDialogViewModel"
-             MaxWidth="440"
-             Padding="16">
-    <StackPanel Spacing="14">
-        <TextBlock Text="{Binding Loc[Sync.E2eDialogHint]}" Classes="WaipCaption" />
+             MaxWidth="400">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Modal Header -->
+        <Border Grid.Row="0" Classes="WaipDrawerHeader">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding Loc[Sync.E2eDialogTitle]}"
+                           Classes="WaipSectionTitle"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+                <u:IconButton Grid.Column="1"
+                              Theme="{DynamicResource BorderlessIconButton}"
+                              Command="{Binding CancelCommand}"
+                              ToolTip.Tip="{Binding Loc[Common.Close]}">
+                    <u:IconButton.Icon>
+                        <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconClose}" />
+                    </u:IconButton.Icon>
+                </u:IconButton>
+            </Grid>
+        </Border>
 
-        <u:Banner IsVisible="{Binding ErrorText, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
-                  Type="Error"
-                  Header="{Binding ErrorText}"
-                  CanClose="False" />
+        <!-- Scrollable Body -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="18,16,18,18" Spacing="14">
+                <TextBlock Text="{Binding Loc[Sync.E2eDialogHint]}" Classes="WaipCaption" />
 
-        <u:Form LabelPosition="Top">
-            <TextBox u:FormItem.Label="{Binding Loc[Sync.E2ePassphraseLabel]}"
-                     Classes="RevealPassword"
-                     PasswordChar="•"
-                     Text="{Binding Passphrase, Mode=TwoWay}" />
-            <TextBox u:FormItem.Label="{Binding Loc[Sync.E2eConfirmLabel]}"
-                     Classes="RevealPassword"
-                     PasswordChar="•"
-                     Text="{Binding ConfirmPassphrase, Mode=TwoWay}" />
-        </u:Form>
+                <u:Banner IsVisible="{Binding ErrorText, Converter={x:Static conv:WaipConverters.StringNotEmpty}}"
+                          Classes="Bordered"
+                          Type="Error"
+                          Header="{Binding ErrorText}"
+                          CanClose="False" />
 
-        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-            <Button Grid.Column="1"
-                    Content="{Binding Loc[Common.Cancel]}"
-                    Command="{Binding CancelCommand}" />
-            <Button Grid.Column="2"
-                    Classes="Primary"
-                    Content="{Binding Loc[Common.Confirm]}"
-                    Command="{Binding ConfirmCommand}" />
-        </Grid>
-    </StackPanel>
+                <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                    <TextBox u:FormItem.Label="{Binding Loc[Sync.E2ePassphraseLabel]}"
+                             Classes="RevealPassword"
+                             PasswordChar="•"
+                             Text="{Binding Passphrase, Mode=TwoWay}" />
+                    <TextBox u:FormItem.Label="{Binding Loc[Sync.E2eConfirmLabel]}"
+                             Classes="RevealPassword"
+                             PasswordChar="•"
+                             Text="{Binding ConfirmPassphrase, Mode=TwoWay}" />
+                </u:Form>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Sticky Footer -->
+        <Border Grid.Row="2" Classes="WaipDrawerFooter">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <Button Grid.Column="1"
+                        Content="{Binding Loc[Common.Cancel]}"
+                        Command="{Binding CancelCommand}" />
+                <Button Grid.Column="2"
+                        Classes="Primary"
+                        Content="{Binding Loc[Common.Confirm]}"
+                        Command="{Binding ConfirmCommand}" />
+            </Grid>
+        </Border>
+    </Grid>
 </UserControl>

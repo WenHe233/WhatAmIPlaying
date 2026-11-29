@@ -211,7 +211,16 @@ public sealed partial class MainShellViewModel : ObservableObject
             isCompactViewport: true);
 
         if (chosen is { } target)
+        {
             NavigateTo(target);
+        }
+        else
+        {
+            OnPropertyChanged(nameof(IsDashboardTabActive));
+            OnPropertyChanged(nameof(IsInspectorTabActive));
+            OnPropertyChanged(nameof(IsRulesTabActive));
+            OnPropertyChanged(nameof(IsMoreTabActive));
+        }
     }
 
     private void OpenOnboardingForAuth()
@@ -248,6 +257,7 @@ public sealed partial class MainShellViewModel : ObservableObject
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 LocalizationService.Current.SetLanguage(local.UiLanguage);
+                WaipAvaloniaApp.ApplyTheme(local.UiTheme);
             });
 
             DashboardSnapshot initial = await _controller.GetDashboardSnapshotAsync(ct);
@@ -336,10 +346,17 @@ public sealed partial class MobileNavDrawerViewModel : ObservableObject, IDialog
 
     public LocalizationService Loc => LocalizationService.Current;
     public NavPageId CurrentPage { get; }
+    public bool IsPresetsActive => CurrentPage == NavPageId.Presets;
+    public bool IsMusicActive => CurrentPage == NavPageId.MusicSync;
+    public bool IsSyncActive => CurrentPage == NavPageId.SyncBackup;
+    public bool IsSettingsActive => CurrentPage == NavPageId.SettingsDiagnostics;
 
     public event EventHandler<object?>? RequestClose;
 
     public void Close() => RequestClose?.Invoke(this, null);
+
+    [RelayCommand]
+    private void CloseDrawer() => Close();
 
     [RelayCommand]
     private void SelectPresets() => RequestClose?.Invoke(this, NavPageId.Presets);

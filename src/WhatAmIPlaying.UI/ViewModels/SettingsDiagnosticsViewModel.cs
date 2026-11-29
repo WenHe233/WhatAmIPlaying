@@ -1,7 +1,6 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
-using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WhatAmIPlaying.Core.Domain;
@@ -30,6 +29,9 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     private AppConfig? _appConfig;
     private LocalDeviceConfig? _localConfig;
     private List<DiagnosticEvent> _allEvents = [];
+    private AccountProfile? _lastSignedInAccount;
+    private AndroidHealthSnapshot? _lastAndroidHealth;
+    private bool _isLoadingState;
 
     public SettingsDiagnosticsViewModel(
         IAppController controller,
@@ -41,21 +43,51 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         _platformHost = platformHost;
         _toastService = toastService;
         _openOnboarding = openOnboarding;
+
+        UiLanguageChoices =
+        [
+            new LocalizedOption<string>("auto", "Settings.UiLanguage.Auto"),
+            new LocalizedOption<string>("zh-CN", "Settings.UiLanguage.ZhCn"),
+            new LocalizedOption<string>("en-US", "Settings.UiLanguage.EnUs")
+        ];
+        BroadcastLanguageChoices =
+        [
+            new LocalizedOption<string>("zh-CN", "Settings.BroadcastLanguage.ZhCn"),
+            new LocalizedOption<string>("en-US", "Settings.BroadcastLanguage.EnUs"),
+            new LocalizedOption<string>("ja-JP", "Settings.BroadcastLanguage.JaJp")
+        ];
+        ThemeChoices =
+        [
+            new LocalizedOption<string>("Default", "Settings.Theme.Default"),
+            new LocalizedOption<string>("Light", "Settings.Theme.Light"),
+            new LocalizedOption<string>("Dark", "Settings.Theme.Dark")
+        ];
+
+        _selectedUiLanguageChoice = UiLanguageChoices[0];
+        _selectedBroadcastLanguageChoice = BroadcastLanguageChoices[0];
+        _selectedThemeChoice = ThemeChoices[0];
+
+        LocalizationService.Current.PropertyChanged += (_, _) => RefreshLocalizedSummaries();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
     public bool IsWindows => _platformHost.PlatformKind != PlatformKind.Android;
     public bool IsAndroid => _platformHost.PlatformKind == PlatformKind.Android;
 
-    public IReadOnlyList<string> UiLanguageOptions { get; } = ["auto", "zh-CN", "en-US"];
-    public IReadOnlyList<string> BroadcastLanguageOptions { get; } = ["zh-CN", "en-US", "ja-JP"];
-    public IReadOnlyList<string> ThemeOptions { get; } = ["Default", "Light", "Dark"];
+    public IReadOnlyList<LocalizedOption<string>> UiLanguageChoices { get; }
+    public IReadOnlyList<LocalizedOption<string>> BroadcastLanguageChoices { get; }
+    public IReadOnlyList<LocalizedOption<string>> ThemeChoices { get; }
 
     public ObservableCollection<DiagnosticItemDisplay> FilteredDiagnostics { get; } = [];
 
+    [ObservableProperty] private bool _isDirty;
     [ObservableProperty] private string _uiLanguage = "auto";
     [ObservableProperty] private string _broadcastLanguage = "zh-CN";
     [ObservableProperty] private string _selectedTheme = "Default";
+
+    [ObservableProperty] private LocalizedOption<string> _selectedUiLanguageChoice;
+    [ObservableProperty] private LocalizedOption<string> _selectedBroadcastLanguageChoice;
+    [ObservableProperty] private LocalizedOption<string> _selectedThemeChoice;
 
     [ObservableProperty] private PersonaOnlineMode _personaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting;
     [ObservableProperty] private int _entryDebounceSeconds = 12;
@@ -71,12 +103,18 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     public string? WindowsTaskManagerNote => _platformHost.OpenAutoStartTaskManagerNote;
     public bool HasWindowsTaskManagerNote => !string.IsNullOrWhiteSpace(WindowsTaskManagerNote);
 
-    // Android OEM health
+    // Android OEM health & auto-expand flags
     [ObservableProperty] private string _androidDeviceSummary = "-";
     [ObservableProperty] private string _androidUsageStatus = "-";
     [ObservableProperty] private string _androidBatteryStatus = "-";
     [ObservableProperty] private string _androidHibernationStatus = "-";
     [ObservableProperty] private bool _isHarmonyOsNextDetected;
+
+    [ObservableProperty] private bool _isHyperOsExpanded;
+    [ObservableProperty] private bool _isColorOsExpanded;
+    [ObservableProperty] private bool _isOriginOsExpanded;
+    [ObservableProperty] private bool _isHarmonyOsExpanded;
+    [ObservableProperty] private bool _isOneUiExpanded;
 
     // Diagnostics filter
     [ObservableProperty] private bool _showOnlyWarningsAndErrors;
@@ -85,13 +123,87 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     [ObservableProperty] private string _signedInAccountSummary = "-";
     [ObservableProperty] private string _appVersion = "0.1.0";
 
+    public bool HasDiagnostics => FilteredDiagnostics.Count > 0;
     public bool IsAutoOnlineMode => PersonaOnlineMode == PersonaOnlineMode.AutoOnlineWhenReporting;
     public bool IsPassiveOnlyMode => PersonaOnlineMode == PersonaOnlineMode.PassiveOnly;
+
+    partial void OnSelectedUiLanguageChoiceChanged(LocalizedOption<string> value)
+    {
+        if (value is not null && !string.Equals(UiLanguage, value.Value, StringComparison.OrdinalIgnoreCase))
+            UiLanguage = value.Value;
+    }
+
+    partial void OnUiLanguageChanged(string value)
+    {
+        LocalizedOption<string>? matching = UiLanguageChoices.FirstOrDefault(
+            o => string.Equals(o.Value, value, StringComparison.OrdinalIgnoreCase));
+        if (matching is not null && !ReferenceEquals(SelectedUiLanguageChoice, matching))
+            SelectedUiLanguageChoice = matching;
+
+        WaipAvaloniaApp.ApplyLanguage(value);
+
+        if (!_isLoadingState)
+        {
+            _ = PersistAppearancePreferenceAsync(uiLanguage: value, uiTheme: null);
+        }
+    }
+
+    partial void OnSelectedBroadcastLanguageChoiceChanged(LocalizedOption<string> value)
+    {
+        if (value is not null && !string.Equals(BroadcastLanguage, value.Value, StringComparison.OrdinalIgnoreCase))
+            BroadcastLanguage = value.Value;
+    }
+
+    partial void OnBroadcastLanguageChanged(string value)
+    {
+        LocalizedOption<string>? matching = BroadcastLanguageChoices.FirstOrDefault(
+            o => string.Equals(o.Value, value, StringComparison.OrdinalIgnoreCase));
+        if (matching is not null && !ReferenceEquals(SelectedBroadcastLanguageChoice, matching))
+            SelectedBroadcastLanguageChoice = matching;
+
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnSelectedThemeChoiceChanged(LocalizedOption<string> value)
+    {
+        if (value is not null && !string.Equals(SelectedTheme, value.Value, StringComparison.OrdinalIgnoreCase))
+            SelectedTheme = value.Value;
+    }
+
+    partial void OnSelectedThemeChanged(string value)
+    {
+        string normalized = LocalDeviceConfig.NormalizeUiTheme(value);
+        LocalizedOption<string>? matching = ThemeChoices.FirstOrDefault(
+            o => string.Equals(o.Value, normalized, StringComparison.OrdinalIgnoreCase));
+        if (matching is not null && !ReferenceEquals(SelectedThemeChoice, matching))
+            SelectedThemeChoice = matching;
+
+        WaipAvaloniaApp.ApplyTheme(normalized);
+
+        if (!_isLoadingState)
+        {
+            _ = PersistAppearancePreferenceAsync(uiLanguage: null, uiTheme: normalized);
+        }
+    }
 
     partial void OnPersonaOnlineModeChanged(PersonaOnlineMode value)
     {
         OnPropertyChanged(nameof(IsAutoOnlineMode));
         OnPropertyChanged(nameof(IsPassiveOnlyMode));
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnEntryDebounceSecondsChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnExitGraceSecondsChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnWindowsAfkMinutesChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnWindowsFullscreenAfkMinutesChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnAutoStartEnabledChanged(bool value) => MarkDirtyIfInteractive();
+    partial void OnEnableRawInputHidChanged(bool value) => MarkDirtyIfInteractive();
+
+    private void MarkDirtyIfInteractive()
+    {
+        if (!_isLoadingState)
+            IsDirty = true;
     }
 
     [RelayCommand]
@@ -100,41 +212,26 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     [RelayCommand]
     private void SelectPassiveOnlyMode() => PersonaOnlineMode = PersonaOnlineMode.PassiveOnly;
 
-    partial void OnSelectedThemeChanged(string value)
-    {
-        ThemeVariant variant = value switch
-        {
-            "Light" => ThemeVariant.Light,
-            "Dark" => ThemeVariant.Dark,
-            _ => ThemeVariant.Default
-        };
-        WaipAvaloniaApp.ApplyThemeVariant(variant);
-    }
-
-    partial void OnUiLanguageChanged(string value)
-    {
-        WaipAvaloniaApp.ApplyLanguage(value);
-    }
-
     partial void OnShowOnlyWarningsAndErrorsChanged(bool value)
         => RebuildDiagnosticList();
 
     public void ApplySnapshot(DashboardSnapshot snapshot)
     {
         AppVersion = snapshot.AppVersion;
-        SignedInAccountSummary = snapshot.SignedInAccount is { } acc
-            ? $"{acc.DisplayPersonaName} ({acc.AccountName})"
-            : Loc["Dashboard.NotSignedIn"];
+        _lastSignedInAccount = snapshot.SignedInAccount;
+        RefreshLocalizedSummaries();
     }
 
     public async Task LoadAsync(CancellationToken ct = default)
     {
+        _isLoadingState = true;
         try
         {
             _appConfig = await _controller.GetAppConfigAsync(ct);
             _localConfig = await _controller.GetLocalDeviceConfigAsync(ct);
 
             UiLanguage = _localConfig.UiLanguage;
+            SelectedTheme = LocalDeviceConfig.NormalizeUiTheme(_localConfig.UiTheme);
             BroadcastLanguage = _appConfig.BroadcastLanguage;
             PersonaOnlineMode = _appConfig.PersonaOnlineMode;
             EntryDebounceSeconds = _appConfig.EntryDebounceSeconds;
@@ -149,6 +246,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
                 await RefreshAndroidHealthAsync(ct);
 
             await RefreshDiagnosticsAsync(ct);
+            IsDirty = false;
         }
         catch (OperationCanceledException)
         {
@@ -156,6 +254,10 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         catch (Exception ex)
         {
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+        finally
+        {
+            _isLoadingState = false;
         }
     }
 
@@ -166,6 +268,8 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         {
             AppConfig appCfg = _appConfig ?? await _controller.GetAppConfigAsync(CancellationToken.None);
             LocalDeviceConfig localCfg = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
+
+            string normalizedTheme = LocalDeviceConfig.NormalizeUiTheme(SelectedTheme);
 
             AppConfig nextApp = (appCfg with
             {
@@ -181,6 +285,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
             LocalDeviceConfig nextLocal = (localCfg with
             {
                 UiLanguage = UiLanguage,
+                UiTheme = normalizedTheme,
                 AutoStartEnabled = AutoStartEnabled,
                 EnableRawInputHid = EnableRawInputHid
             }).WithClampedTimings();
@@ -191,6 +296,8 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
             _appConfig = nextApp;
             _localConfig = nextLocal;
             WaipAvaloniaApp.ApplyLanguage(UiLanguage);
+            WaipAvaloniaApp.ApplyTheme(normalizedTheme);
+            IsDirty = false;
             _toastService.ShowSuccess(Loc["Common.Saved"]);
         }
         catch (Exception ex)
@@ -207,7 +314,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
             WindowsUpdateCheckResult? result = await _platformHost.CheckForWindowsUpdatesAsync();
             if (result is null)
             {
-                UpdateCheckStatus = "Update check unavailable on this host.";
+                UpdateCheckStatus = Loc["Settings.UpdateUnavailable"];
                 return;
             }
 
@@ -246,7 +353,10 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         {
             string report = await _controller.BuildSanitizedDiagnosticReportAsync(CancellationToken.None);
             bool copied = await _platformHost.CopyTextAsync(report);
-            _toastService.ShowSuccess(copied ? Loc["Settings.ReportCopied"] : Loc["Common.Copied"]);
+            if (copied)
+                _toastService.ShowSuccess(Loc["Settings.ReportCopied"]);
+            else
+                _toastService.ShowError(Loc["Common.CopyFailed"]);
         }
         catch (Exception ex)
         {
@@ -263,6 +373,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         try
         {
             await _controller.SignOutAsync(CancellationToken.None);
+            _lastSignedInAccount = null;
             SignedInAccountSummary = Loc["Dashboard.NotSignedIn"];
             _toastService.ShowInfo(Loc["Settings.SignOut"]);
             _openOnboarding();
@@ -283,6 +394,41 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         catch (Exception ex)
         {
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+    }
+
+    private async Task PersistAppearancePreferenceAsync(string? uiLanguage, string? uiTheme)
+    {
+        try
+        {
+            LocalDeviceConfig local = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
+            LocalDeviceConfig updated = (local with
+            {
+                UiLanguage = uiLanguage ?? local.UiLanguage,
+                UiTheme = uiTheme ?? local.UiTheme
+            }).WithClampedTimings();
+
+            await _controller.SaveLocalDeviceConfigAsync(updated, CancellationToken.None);
+            _localConfig = updated;
+        }
+        catch
+        {
+            // Keep dirty indicator lit if immediate persistence fails so user can retry via Save
+            IsDirty = true;
+        }
+    }
+
+    private void RefreshLocalizedSummaries()
+    {
+        SignedInAccountSummary = _lastSignedInAccount is { } acc
+            ? $"{acc.DisplayPersonaName} ({acc.AccountName})"
+            : Loc["Dashboard.NotSignedIn"];
+
+        if (_lastAndroidHealth is { } health)
+        {
+            AndroidUsageStatus = health.HasUsageAccess ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
+            AndroidBatteryStatus = health.IsIgnoringBatteryOptimizations ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
+            AndroidHibernationStatus = health.IsAppHibernationExempt ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
         }
     }
 
@@ -313,6 +459,8 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
                 ev.EventCode,
                 msg));
         }
+
+        OnPropertyChanged(nameof(HasDiagnostics));
     }
 
     private async Task RefreshAndroidHealthAsync(CancellationToken ct = default)
@@ -321,10 +469,23 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         if (health is null)
             return;
 
+        _lastAndroidHealth = health;
         AndroidDeviceSummary = $"{health.OemBrand} {health.OemModel} (API {health.AndroidApiLevel})";
-        AndroidUsageStatus = health.HasUsageAccess ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
-        AndroidBatteryStatus = health.IsIgnoringBatteryOptimizations ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
-        AndroidHibernationStatus = health.IsAppHibernationExempt ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
         IsHarmonyOsNextDetected = health.IsHarmonyOsNextUnsupported;
+        RefreshLocalizedSummaries();
+
+        string brand = (health.OemBrand ?? string.Empty).Trim().ToLowerInvariant();
+        IsHyperOsExpanded = brand.Contains("xiaomi", StringComparison.Ordinal)
+            || brand.Contains("redmi", StringComparison.Ordinal)
+            || brand.Contains("poco", StringComparison.Ordinal);
+        IsColorOsExpanded = brand.Contains("oppo", StringComparison.Ordinal)
+            || brand.Contains("oneplus", StringComparison.Ordinal)
+            || brand.Contains("realme", StringComparison.Ordinal);
+        IsOriginOsExpanded = brand.Contains("vivo", StringComparison.Ordinal)
+            || brand.Contains("iqoo", StringComparison.Ordinal);
+        IsHarmonyOsExpanded = brand.Contains("huawei", StringComparison.Ordinal)
+            || brand.Contains("honor", StringComparison.Ordinal)
+            || health.IsHarmonyOsNextUnsupported;
+        IsOneUiExpanded = brand.Contains("samsung", StringComparison.Ordinal);
     }
 }

@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WhatAmIPlaying.Core.Domain;
@@ -18,6 +19,7 @@ public sealed partial class MusicSyncViewModel : ObservableObject
 
     private AppConfig? _appConfig;
     private LocalDeviceConfig? _localConfig;
+    private bool _isLoadingState;
 
     public MusicSyncViewModel(
         IAppController controller,
@@ -27,6 +29,13 @@ public sealed partial class MusicSyncViewModel : ObservableObject
         _controller = controller;
         _platformHost = platformHost;
         _toastService = toastService;
+
+        DisplayModeOptions =
+        [
+            new LocalizedOption<MusicDisplayMode>(MusicDisplayMode.LiveTrack, "MusicMode.LiveTrack"),
+            new LocalizedOption<MusicDisplayMode>(MusicDisplayMode.StaticApp, "MusicMode.StaticApp")
+        ];
+        _selectedDisplayModeOption = DisplayModeOptions[0];
 
         CuratedPlayersSample = CuratedMediaPlayers.Set
             .Where(p => platformHost.PlatformKind switch
@@ -38,6 +47,13 @@ public sealed partial class MusicSyncViewModel : ObservableObject
             .OrderBy(p => p, StringComparer.Ordinal)
             .ToList();
 
+        AllowedMediaSources.CollectionChanged += OnAllowedMediaSourcesChanged;
+        LocalizationService.Current.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(AndroidNotifAccessBadgeText));
+            OnPropertyChanged(nameof(AndroidBatteryBadgeText));
+        };
+
         RecomputePreview();
     }
 
@@ -45,11 +61,14 @@ public sealed partial class MusicSyncViewModel : ObservableObject
     public bool IsWindows => _platformHost.PlatformKind != PlatformKind.Android;
     public bool IsAndroid => _platformHost.PlatformKind == PlatformKind.Android;
     public IReadOnlyList<string> CuratedPlayersSample { get; }
+    public IReadOnlyList<LocalizedOption<MusicDisplayMode>> DisplayModeOptions { get; }
 
     public ObservableCollection<string> AllowedMediaSources { get; } = [];
 
+    [ObservableProperty] private bool _isDirty;
     [ObservableProperty] private bool _mediaSyncEnabled;
     [ObservableProperty] private MusicDisplayMode _musicDisplayMode = MusicDisplayMode.LiveTrack;
+    [ObservableProperty] private LocalizedOption<MusicDisplayMode> _selectedDisplayModeOption;
     [ObservableProperty] private string _musicTemplate = "🎵 {title} - {artist}";
     [ObservableProperty] private string _musicStaticTemplate = "🎵 Listening on {source}";
     [ObservableProperty] private int _mediaTrackDebounceSeconds = 7;
@@ -66,14 +85,71 @@ public sealed partial class MusicSyncViewModel : ObservableObject
     [ObservableProperty] private bool _androidBatteryExempt;
 
     [ObservableProperty] private string _formattedPreview = string.Empty;
+    [ObservableProperty] private string _previewDisplayBody = string.Empty;
     [ObservableProperty] private int _previewUtf8Bytes;
 
-    partial void OnMusicDisplayModeChanged(MusicDisplayMode value) => RecomputePreview();
-    partial void OnMusicTemplateChanged(string value) => RecomputePreview();
-    partial void OnMusicStaticTemplateChanged(string value) => RecomputePreview();
+    public string AndroidNotifAccessBadgeText => AndroidHasNotificationAccess
+        ? Loc["Onboarding.Step3.Granted"]
+        : Loc["Onboarding.Step3.Pending"];
+
+    public string AndroidBatteryBadgeText => AndroidBatteryExempt
+        ? Loc["Onboarding.Step3.Granted"]
+        : Loc["Onboarding.Step3.Pending"];
+
+    partial void OnMediaSyncEnabledChanged(bool value) => MarkDirtyIfInteractive();
+
+    partial void OnSelectedDisplayModeOptionChanged(LocalizedOption<MusicDisplayMode> value)
+    {
+        if (value is not null && MusicDisplayMode != value.Value)
+            MusicDisplayMode = value.Value;
+    }
+
+    partial void OnMusicDisplayModeChanged(MusicDisplayMode value)
+    {
+        LocalizedOption<MusicDisplayMode>? matching = DisplayModeOptions.FirstOrDefault(o => o.Value == value);
+        if (matching is not null && !ReferenceEquals(SelectedDisplayModeOption, matching))
+            SelectedDisplayModeOption = matching;
+        RecomputePreview();
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnMusicTemplateChanged(string value)
+    {
+        RecomputePreview();
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnMusicStaticTemplateChanged(string value)
+    {
+        RecomputePreview();
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnMediaTrackDebounceSecondsChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnMediaPauseGraceSecondsChanged(int value) => MarkDirtyIfInteractive();
+    partial void OnEnableNetEaseFallbackChanged(bool value) => MarkDirtyIfInteractive();
+    partial void OnEnableFoobar2000FallbackChanged(bool value) => MarkDirtyIfInteractive();
+    partial void OnEnableLxMusicFallbackChanged(bool value) => MarkDirtyIfInteractive();
+    partial void OnScreenOffMusicContinuityChanged(bool value) => MarkDirtyIfInteractive();
+
+    partial void OnAndroidHasNotificationAccessChanged(bool value)
+        => OnPropertyChanged(nameof(AndroidNotifAccessBadgeText));
+
+    partial void OnAndroidBatteryExemptChanged(bool value)
+        => OnPropertyChanged(nameof(AndroidBatteryBadgeText));
+
+    private void OnAllowedMediaSourcesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => MarkDirtyIfInteractive();
+
+    private void MarkDirtyIfInteractive()
+    {
+        if (!_isLoadingState)
+            IsDirty = true;
+    }
 
     public async Task LoadAsync(CancellationToken ct = default)
     {
+        _isLoadingState = true;
         try
         {
             _appConfig = await _controller.GetAppConfigAsync(ct);
@@ -106,6 +182,7 @@ public sealed partial class MusicSyncViewModel : ObservableObject
             }
 
             RecomputePreview();
+            IsDirty = false;
         }
         catch (OperationCanceledException)
         {
@@ -113,6 +190,10 @@ public sealed partial class MusicSyncViewModel : ObservableObject
         catch (Exception ex)
         {
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+        finally
+        {
+            _isLoadingState = false;
         }
     }
 
@@ -124,11 +205,39 @@ public sealed partial class MusicSyncViewModel : ObservableObject
             AppConfig appCfg = _appConfig ?? await _controller.GetAppConfigAsync(CancellationToken.None);
             LocalDeviceConfig localCfg = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
 
-            var cleanSources = AllowedMediaSources
-                .Select(s => s.Trim().ToLowerInvariant())
-                .Where(s => s.Length > 0 && !HardSensitiveDenylist.IsBlockedApp(_platformHost.PlatformKind, s))
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            var cleanSources = new List<string>();
+            var blockedEntries = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (string raw in AllowedMediaSources)
+            {
+                string normalized = raw.Trim().ToLowerInvariant();
+                if (normalized.Length == 0)
+                    continue;
+
+                if (HardSensitiveDenylist.IsBlockedApp(_platformHost.PlatformKind, normalized))
+                {
+                    if (!blockedEntries.Contains(normalized, StringComparer.Ordinal))
+                        blockedEntries.Add(normalized);
+                    continue;
+                }
+
+                if (seen.Add(normalized))
+                    cleanSources.Add(normalized);
+            }
+
+            // Sync cleaned/normalized collection back to UI so blocked entries vanish immediately
+            _isLoadingState = true;
+            try
+            {
+                AllowedMediaSources.Clear();
+                foreach (string src in cleanSources)
+                    AllowedMediaSources.Add(src);
+            }
+            finally
+            {
+                _isLoadingState = false;
+            }
 
             AppConfig nextApp = (appCfg with
             {
@@ -155,7 +264,12 @@ public sealed partial class MusicSyncViewModel : ObservableObject
 
             _appConfig = nextApp;
             _localConfig = nextLocal;
-            _toastService.ShowSuccess(Loc["Common.Saved"]);
+            IsDirty = false;
+
+            if (blockedEntries.Count > 0)
+                _toastService.ShowWarning(Loc.Format("Music.HardDeniedRemovedToast", string.Join(", ", blockedEntries)));
+            else
+                _toastService.ShowSuccess(Loc["Common.Saved"]);
         }
         catch (Exception ex)
         {
@@ -193,5 +307,11 @@ public sealed partial class MusicSyncViewModel : ObservableObject
 
         FormattedPreview = TextSanitizer.SanitizeForSteam(sample);
         PreviewUtf8Bytes = TextSanitizer.GetUtf8ByteCount(FormattedPreview);
+
+        // Strip leading dark-on-dark music emoji visually for the Steam preview card (replaced by crisp colored PathIcon)
+        string body = FormattedPreview;
+        if (body.StartsWith("🎵", StringComparison.Ordinal))
+            body = body["🎵".Length..].TrimStart();
+        PreviewDisplayBody = body;
     }
 }

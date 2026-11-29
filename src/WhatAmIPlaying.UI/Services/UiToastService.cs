@@ -9,14 +9,26 @@ using Ursa.Controls;
 /// Detach-safe facade over Ursa WindowToastManager.
 /// Bound to TopLevel in MainShellView.OnAttachedToVisualTree and cleared in OnDetachedFromVisualTree
 /// so Android MainActivity.OnDestroy() (MainView = null) never leaks a stale VisualLayerManager.
+/// Caps simultaneous toasts at MaxItems = 2 with concise 2.5s auto-dismiss.
 /// </summary>
 public sealed class UiToastService
 {
+    private static readonly TimeSpan DefaultExpiration = TimeSpan.FromMilliseconds(2500);
+
     private WindowToastManager? _manager;
 
     public void Attach(TopLevel? topLevel)
     {
-        _manager = topLevel is not null ? new WindowToastManager(topLevel) : null;
+        if (topLevel is null)
+        {
+            _manager = null;
+            return;
+        }
+
+        _manager = new WindowToastManager(topLevel)
+        {
+            MaxItems = 2
+        };
     }
 
     public void Detach()
@@ -50,6 +62,6 @@ public sealed class UiToastService
         if (mgr is null)
             return;
 
-        mgr.Show(new Toast(message, type, expiration ?? TimeSpan.FromSeconds(3), showClose: true));
+        mgr.Show(new Toast(message, type, expiration ?? DefaultExpiration, showClose: true));
     }
 }

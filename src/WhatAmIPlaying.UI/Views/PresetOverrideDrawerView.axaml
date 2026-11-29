@@ -1,40 +1,76 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
-             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
              x:Class="WhatAmIPlaying.UI.Views.PresetOverrideDrawerView"
              x:DataType="vm:PresetOverrideViewModel"
-             Padding="16">
-    <StackPanel Spacing="14">
-        <Border Classes="WaipSubtleCard">
-            <StackPanel Spacing="2">
-                <TextBlock Text="{Binding LocalizedDefaultName}" FontWeight="SemiBold" />
-                <TextBlock Text="{Binding Preset.TargetPlatformId}" Classes="WaipCaption WaipMono" />
-            </StackPanel>
+             MaxWidth="520">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Drawer Header -->
+        <Border Grid.Row="0" Classes="WaipDrawerHeader">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding Loc[Presets.OverrideDrawerTitle]}"
+                           Classes="WaipSectionTitle"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+                <u:IconButton Grid.Column="1"
+                              Theme="{DynamicResource BorderlessIconButton}"
+                              Command="{Binding CancelCommand}"
+                              ToolTip.Tip="{Binding Loc[Common.Close]}">
+                    <u:IconButton.Icon>
+                        <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconClose}" />
+                    </u:IconButton.Icon>
+                </u:IconButton>
+            </Grid>
         </Border>
 
-        <u:Form LabelPosition="Top">
-            <TextBox u:FormItem.Label="{Binding Loc[Presets.OverrideTemplate]}"
-                     Watermark="{Binding LocalizedDefaultName}"
-                     Text="{Binding DisplayTemplateOverride, Mode=TwoWay}" />
+        <!-- Scrollable Body -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="18,16,18,20" Spacing="14">
+                <Border Classes="WaipSubtleCard">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding LocalizedDefaultName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Preset.TargetPlatformId}" Classes="WaipCaption WaipMono" />
+                    </StackPanel>
+                </Border>
 
-            <u:EnumSelector u:FormItem.Label="{Binding Loc[Presets.OverrideTracking]}"
-                            EnumType="{x:Type domain:TrackingMode}"
-                            Value="{Binding TrackingMode, Mode=TwoWay}" />
-        </u:Form>
+                <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
+                    <TextBox u:FormItem.Label="{Binding Loc[Presets.OverrideTemplate]}"
+                             Watermark="{Binding LocalizedDefaultName}"
+                             Text="{Binding DisplayTemplateOverride, Mode=TwoWay}" />
 
-        <ToggleSwitch Content="{Binding Loc[Common.Enabled]}"
-                      IsChecked="{Binding Enabled, Mode=TwoWay}" />
+                    <ComboBox u:FormItem.Label="{Binding Loc[Presets.OverrideTracking]}"
+                              ItemsSource="{Binding TrackingModeOptions}"
+                              SelectedItem="{Binding SelectedTrackingModeOption, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LocalizedOption">
+                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </u:Form>
 
-        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" Margin="0,8,0,0">
-            <Button Grid.Column="1"
-                    Content="{Binding Loc[Common.Cancel]}"
-                    Command="{Binding CancelCommand}" />
-            <Button Grid.Column="2"
-                    Classes="Primary"
-                    Content="{Binding Loc[Common.Save]}"
-                    Command="{Binding SaveOverrideCommand}" />
-        </Grid>
-    </StackPanel>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Text="{Binding Loc[Common.Enabled]}"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                    <ToggleSwitch Grid.Column="1"
+                                  IsChecked="{Binding Enabled, Mode=TwoWay}" />
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Sticky Footer -->
+        <Border Grid.Row="2" Classes="WaipDrawerFooter">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <Button Grid.Column="1"
+                        Content="{Binding Loc[Common.Cancel]}"
+                        Command="{Binding CancelCommand}" />
+                <Button Grid.Column="2"
+                        Classes="Primary"
+                        Content="{Binding Loc[Common.Save]}"
+                        Command="{Binding SaveOverrideCommand}" />
+            </Grid>
+        </Border>
+    </Grid>
 </UserControl>

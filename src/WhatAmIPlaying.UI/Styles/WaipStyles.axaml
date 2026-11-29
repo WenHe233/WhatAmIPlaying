@@ -1,5 +1,65 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:u="https://irihi.tech/ursa">
+
+    <!-- Strip hardcoded English "On"/"Off" captions from ToggleSwitch globally -->
+    <Style Selector="ToggleSwitch">
+        <Setter Property="OnContent" Value="" />
+        <Setter Property="OffContent" Value="" />
+    </Style>
+
+    <!-- Stretch form inputs cleanly to fill parent cards & drawers -->
+    <Style Selector="u|Form TextBox, u|Form ComboBox, u|Form u|NumericIntUpDown">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+
+    <!-- Disable Ursa CustomDrawerControl / CustomDialogControl outer ScrollViewer (bound via TemplatedParent) & click-eating PART_TitleArea -->
+    <Style Selector="u|CustomDrawerControl.WaipDrawer">
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="u|CustomDrawerControl.WaipDrawer /template/ ScrollViewer">
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="u|CustomDrawerControl.WaipDrawer /template/ Panel#PART_TitleArea">
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="u|CustomDialogControl.WaipDialog">
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="u|CustomDialogControl.WaipDialog /template/ ScrollViewer">
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="u|CustomDialogControl.WaipDialog /template/ Panel#PART_TitleArea">
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+
+    <!-- Sticky page header & drawer chrome aligned with Semi Design neutral tokens -->
+    <Style Selector="Border.WaipStickyHeader">
+        <Setter Property="Background" Value="{DynamicResource SemiColorBackground0}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="20,14,20,12" />
+    </Style>
+
+    <Style Selector="Border.WaipDrawerHeader">
+        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="18,14" />
+    </Style>
+
+    <Style Selector="Border.WaipDrawerFooter">
+        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
+        <Setter Property="BorderThickness" Value="0,1,0,0" />
+        <Setter Property="Padding" Value="18,12" />
+    </Style>
 
     <!-- Surface cards aligned with Semi Design neutral tokens -->
     <Style Selector="Border.WaipCard">
@@ -34,73 +94,43 @@
         <Setter Property="Padding" Value="14,12" />
     </Style>
 
-    <Style Selector="Border.WaipTag">
-        <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="6" />
-        <Setter Property="Padding" Value="8,3" />
-    </Style>
-
     <!-- Fixed 12px radius avoids Skia/Avalonia elliptical distortion caused by CornerRadius=999 on wide badges -->
     <Style Selector="Border.WaipStatusPill">
         <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="10,4" />
     </Style>
 
-    <!-- Modern Segmented Control track + tab buttons (crisp rounded rectangles, zero oval stretching) -->
-    <Style Selector="Border.WaipSegmentedTrack">
-        <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
-        <Setter Property="Padding" Value="4" />
-    </Style>
-
-    <Style Selector="ToggleButton.WaipSegmentTab">
-        <Setter Property="Height" Value="38" />
-        <Setter Property="CornerRadius" Value="7" />
-        <Setter Property="Padding" Value="12,0" />
-        <Setter Property="HorizontalAlignment" Value="Stretch" />
-        <Setter Property="HorizontalContentAlignment" Value="Center" />
-        <Setter Property="VerticalContentAlignment" Value="Center" />
-        <Setter Property="FontWeight" Value="Medium" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="BorderBrush" Value="Transparent" />
+    <!-- Virtualized transparent stretched ListBox for Rules, Presets, and Diagnostics -->
+    <Style Selector="ListBox.WaipCardList">
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{DynamicResource SemiColorText1}" />
-        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="ListBox.WaipCardList ListBoxItem">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
         <Setter Property="Template">
             <ControlTemplate>
-                <Border Name="PART_TabSurface"
-                        Background="{TemplateBinding Background}"
-                        BorderBrush="{TemplateBinding BorderBrush}"
-                        BorderThickness="{TemplateBinding BorderThickness}"
-                        CornerRadius="{TemplateBinding CornerRadius}"
-                        Padding="{TemplateBinding Padding}">
-                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                      Content="{TemplateBinding Content}"
-                                      ContentTemplate="{TemplateBinding ContentTemplate}" />
-                </Border>
+                <ContentPresenter Name="PART_ContentPresenter"
+                                  Background="Transparent"
+                                  Padding="{TemplateBinding Padding}"
+                                  Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalAlignment="Stretch"
+                                  VerticalAlignment="Stretch" />
             </ControlTemplate>
         </Setter>
     </Style>
-    <Style Selector="ToggleButton.WaipSegmentTab:pointerover /template/ Border#PART_TabSurface">
-        <Setter Property="Background" Value="{DynamicResource SemiColorFill1}" />
-    </Style>
-    <Style Selector="ToggleButton.WaipSegmentTab:checked">
-        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorPrimary}" />
-        <Setter Property="Foreground" Value="{DynamicResource SemiColorPrimary}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-    <Style Selector="ToggleButton.WaipSegmentTab:checked:pointerover /template/ Border#PART_TabSurface">
-        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
+    <Style Selector="ListBox.WaipCardList.WaipLogList ListBoxItem">
+        <Setter Property="MinHeight" Value="0" />
     </Style>
 
     <Style Selector="TextBlock.WaipPageTitle">
-        <Setter Property="FontSize" Value="22" />
+        <Setter Property="FontSize" Value="21" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource SemiColorText0}" />
     </Style>
@@ -123,7 +153,7 @@
     </Style>
 
     <!-- Bottom navigation tab button for Android / compact (< 720dp) viewport -->
-    <Style Selector="RadioButton.WaipBottomTab">
+    <Style Selector="Button.WaipBottomTab">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -132,6 +162,7 @@
         <Setter Property="MinHeight" Value="52" />
         <Setter Property="Padding" Value="4,6" />
         <Setter Property="Foreground" Value="{DynamicResource SemiColorText2}" />
+        <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <ControlTemplate>
                 <Border Background="{TemplateBinding Background}"
@@ -145,50 +176,14 @@
             </ControlTemplate>
         </Setter>
     </Style>
-    <Style Selector="RadioButton.WaipBottomTab:checked">
+    <Style Selector="Button.WaipBottomTab.Active">
         <Setter Property="Foreground" Value="{DynamicResource SemiColorPrimary}" />
         <Setter Property="Background" Value="{DynamicResource SemiColorPrimaryLight}" />
     </Style>
-    <Style Selector="RadioButton.WaipBottomTab:pointerover /template/ Border">
+    <Style Selector="Button.WaipBottomTab:pointerover /template/ Border">
         <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
     </Style>
-
-    <!-- Filter chip toggle button (CornerRadius=8 keeps crisp rounded corners at every width) -->
-    <Style Selector="ToggleButton.WaipFilterChip">
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="12,5" />
-        <Setter Property="MinHeight" Value="32" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorBorder}" />
-        <Setter Property="Background" Value="{DynamicResource SemiColorBackground1}" />
-        <Setter Property="Foreground" Value="{DynamicResource SemiColorText1}" />
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="Template">
-            <ControlTemplate>
-                <Border Name="PART_ChipSurface"
-                        Background="{TemplateBinding Background}"
-                        BorderBrush="{TemplateBinding BorderBrush}"
-                        BorderThickness="{TemplateBinding BorderThickness}"
-                        CornerRadius="{TemplateBinding CornerRadius}"
-                        Padding="{TemplateBinding Padding}">
-                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                      Content="{TemplateBinding Content}"
-                                      ContentTemplate="{TemplateBinding ContentTemplate}" />
-                </Border>
-            </ControlTemplate>
-        </Setter>
-    </Style>
-    <Style Selector="ToggleButton.WaipFilterChip:pointerover /template/ Border#PART_ChipSurface">
-        <Setter Property="Background" Value="{DynamicResource SemiColorFill0}" />
-    </Style>
-    <Style Selector="ToggleButton.WaipFilterChip:checked">
-        <Setter Property="BorderBrush" Value="{DynamicResource SemiColorPrimary}" />
-        <Setter Property="Background" Value="{DynamicResource SemiColorPrimaryLight}" />
-        <Setter Property="Foreground" Value="{DynamicResource SemiColorPrimary}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-    <Style Selector="ToggleButton.WaipFilterChip:checked:pointerover /template/ Border#PART_ChipSurface">
+    <Style Selector="Button.WaipBottomTab.Active:pointerover /template/ Border">
         <Setter Property="Background" Value="{DynamicResource SemiColorPrimaryLight}" />
     </Style>
 </Styles>

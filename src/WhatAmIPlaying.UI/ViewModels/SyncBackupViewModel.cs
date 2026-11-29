@@ -73,6 +73,8 @@ public sealed partial class SyncBackupViewModel : ObservableObject
     private readonly UiDialogService _dialogService;
 
     private LocalDeviceConfig? _localConfig;
+    private DateTimeOffset? _lastSyncedUtc;
+    private bool _isLoadingState;
 
     public SyncBackupViewModel(
         IAppController controller,
@@ -84,13 +86,30 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         _platformHost = platformHost;
         _toastService = toastService;
         _dialogService = dialogService;
+
+        ProviderOptions =
+        [
+            new LocalizedOption<SyncProviderKind>(SyncProviderKind.None, "Sync.Provider.None"),
+            new LocalizedOption<SyncProviderKind>(SyncProviderKind.WebDav, "Sync.Provider.WebDav"),
+            new LocalizedOption<SyncProviderKind>(SyncProviderKind.GitHubGist, "Sync.Provider.GitHubGist")
+        ];
+        _selectedProviderOption = ProviderOptions[0];
+
+        LocalizationService.Current.PropertyChanged += (_, _) =>
+        {
+            if (_lastSyncedUtc is { } last)
+                LastSyncSummary = Loc.Format("Sync.LastSyncAt", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        };
     }
 
     public LocalizationService Loc => LocalizationService.Current;
+    public IReadOnlyList<LocalizedOption<SyncProviderKind>> ProviderOptions { get; }
 
     public ObservableCollection<BackupEntryItemViewModel> RollingBackups { get; } = [];
 
+    [ObservableProperty] private bool _isDirty;
     [ObservableProperty] private SyncProviderKind _provider = SyncProviderKind.None;
+    [ObservableProperty] private LocalizedOption<SyncProviderKind> _selectedProviderOption;
     [ObservableProperty] private string _webDavEndpointUrl = string.Empty;
     [ObservableProperty] private string _webDavUsername = string.Empty;
     [ObservableProperty] private string _webDavPasswordInput = string.Empty;
@@ -100,7 +119,6 @@ public sealed partial class SyncBackupViewModel : ObservableObject
     [ObservableProperty] private string _gitHubPatInput = string.Empty;
 
     [ObservableProperty] private bool _e2eEncryptionEnabled;
-    [ObservableProperty] private string _e2ePassphraseInline = string.Empty;
     [ObservableProperty] private string? _lastSyncSummary;
     [ObservableProperty] private bool _isBusy;
 
@@ -111,15 +129,41 @@ public sealed partial class SyncBackupViewModel : ObservableObject
     public bool HasProvider => Provider != SyncProviderKind.None;
     public bool HasNoBackups => RollingBackups.Count == 0;
 
+    partial void OnSelectedProviderOptionChanged(LocalizedOption<SyncProviderKind> value)
+    {
+        if (value is not null && Provider != value.Value)
+            Provider = value.Value;
+    }
+
     partial void OnProviderChanged(SyncProviderKind value)
     {
+        LocalizedOption<SyncProviderKind>? matching = ProviderOptions.FirstOrDefault(o => o.Value == value);
+        if (matching is not null && !ReferenceEquals(SelectedProviderOption, matching))
+            SelectedProviderOption = matching;
+
         OnPropertyChanged(nameof(IsWebDav));
         OnPropertyChanged(nameof(IsGitHubGist));
         OnPropertyChanged(nameof(HasProvider));
+        MarkDirtyIfInteractive();
+    }
+
+    partial void OnWebDavEndpointUrlChanged(string value) => MarkDirtyIfInteractive();
+    partial void OnWebDavUsernameChanged(string value) => MarkDirtyIfInteractive();
+    partial void OnWebDavPasswordInputChanged(string value) => MarkDirtyIfInteractive();
+    partial void OnAllowPrivateLanWebDavChanged(bool value) => MarkDirtyIfInteractive();
+    partial void OnGitHubGistIdChanged(string value) => MarkDirtyIfInteractive();
+    partial void OnGitHubPatInputChanged(string value) => MarkDirtyIfInteractive();
+    partial void OnE2eEncryptionEnabledChanged(bool value) => MarkDirtyIfInteractive();
+
+    private void MarkDirtyIfInteractive()
+    {
+        if (!_isLoadingState)
+            IsDirty = true;
     }
 
     public async Task LoadAsync(CancellationToken ct = default)
     {
+        _isLoadingState = true;
         try
         {
             _localConfig = await _controller.GetLocalDeviceConfigAsync(ct);
@@ -131,11 +175,13 @@ public sealed partial class SyncBackupViewModel : ObservableObject
             AllowPrivateLanWebDav = target.AllowPrivateLanWebDav;
             GitHubGistId = target.GitHubGistId ?? string.Empty;
             E2eEncryptionEnabled = target.E2eEncryptionEnabled;
+            _lastSyncedUtc = target.LastSyncedUtc;
 
             if (target.LastSyncedUtc is { } last)
-                LastSyncSummary = $"Last sync: {last.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                LastSyncSummary = Loc.Format("Sync.LastSyncAt", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
 
             await RefreshBackupsAsync(ct);
+            IsDirty = false;
         }
         catch (OperationCanceledException)
         {
@@ -143,6 +189,10 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         catch (Exception ex)
         {
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+        finally
+        {
+            _isLoadingState = false;
         }
     }
 
@@ -158,10 +208,35 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         if (string.IsNullOrEmpty(passphrase))
             return;
 
+        await ApplyAndPersistE2ePassphraseAsync(passphrase);
+    }
+
+    /// <summary>
+    /// Persists the E2E passphrase to the OS vault AND immediately persists E2eEncryptionEnabled = true
+    /// into LocalDeviceConfig so clicking "Sync Now" immediately after NEVER pushes plaintext!
+    /// </summary>
+    public async Task ApplyAndPersistE2ePassphraseAsync(string passphrase)
+    {
         try
         {
             await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.E2ePassphrase, passphrase), CancellationToken.None);
-            E2eEncryptionEnabled = true;
+            _isLoadingState = true;
+            try
+            {
+                E2eEncryptionEnabled = true;
+            }
+            finally
+            {
+                _isLoadingState = false;
+            }
+
+            LocalDeviceConfig local = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
+            SyncTargetConfig nextTarget = BuildTargetConfig(local.SyncTarget) with { E2eEncryptionEnabled = true };
+            LocalDeviceConfig updated = local with { SyncTarget = nextTarget };
+            await _controller.SaveLocalDeviceConfigAsync(updated, CancellationToken.None);
+            _localConfig = updated;
+            IsDirty = false;
+
             _toastService.ShowSuccess(Loc["Common.Saved"]);
         }
         catch (Exception ex)
@@ -176,35 +251,7 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            LocalDeviceConfig local = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
-
-            if (!string.IsNullOrEmpty(WebDavPasswordInput))
-            {
-                await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.WebDavPassword, WebDavPasswordInput), CancellationToken.None);
-                WebDavPasswordInput = string.Empty;
-            }
-
-            if (!string.IsNullOrEmpty(GitHubPatInput))
-            {
-                await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.GitHubGistPat, GitHubPatInput.Trim()), CancellationToken.None);
-                GitHubPatInput = string.Empty;
-            }
-
-            if (!string.IsNullOrEmpty(E2ePassphraseInline))
-            {
-                if (E2ePassphraseInline.Length < 8)
-                {
-                    _toastService.ShowWarning(Loc["Sync.E2eMismatch"]);
-                    return;
-                }
-                await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.E2ePassphrase, E2ePassphraseInline), CancellationToken.None);
-                E2ePassphraseInline = string.Empty;
-            }
-
-            SyncTargetConfig nextTarget = BuildTargetConfig(local.SyncTarget);
-            LocalDeviceConfig updated = local with { SyncTarget = nextTarget };
-            await _controller.SaveLocalDeviceConfigAsync(updated, CancellationToken.None);
-            _localConfig = updated;
+            await SaveSyncConfigCoreAsync();
             _toastService.ShowSuccess(Loc["Common.Saved"]);
         }
         catch (Exception ex)
@@ -257,9 +304,14 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            // Persist any unsaved sync target / E2E toggle / secrets before triggering remote sync!
+            if (IsDirty || !string.IsNullOrEmpty(WebDavPasswordInput) || !string.IsNullOrEmpty(GitHubPatInput))
+                await SaveSyncConfigCoreAsync();
+
             SyncOperationResult res = await _controller.TriggerSyncAsync(CancellationToken.None);
             if (res.Succeeded)
             {
+                _lastSyncedUtc = DateTimeOffset.UtcNow;
                 LastSyncSummary = $"{res.StatusCode} (+{res.RulesAdded} / ~{res.RulesUpdated} / -{res.RulesDeleted})";
                 _toastService.ShowSuccess(LastSyncSummary);
                 await RefreshBackupsAsync();
@@ -305,7 +357,10 @@ public sealed partial class SyncBackupViewModel : ObservableObject
     private async Task ImportLocalJsonAsync()
     {
         if (string.IsNullOrWhiteSpace(JsonTransferText))
+        {
+            _toastService.ShowWarning(Loc["Sync.ImportEmptyWarning"]);
             return;
+        }
 
         IsBusy = true;
         try
@@ -331,6 +386,33 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         }
     }
 
+    private async Task SaveSyncConfigCoreAsync()
+    {
+        LocalDeviceConfig local = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
+
+        if (!string.IsNullOrEmpty(WebDavPasswordInput))
+        {
+            await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.WebDavPassword, WebDavPasswordInput), CancellationToken.None);
+            _isLoadingState = true;
+            WebDavPasswordInput = string.Empty;
+            _isLoadingState = false;
+        }
+
+        if (!string.IsNullOrEmpty(GitHubPatInput))
+        {
+            await _controller.SaveSyncSecretAsync(new SyncSecret(SyncSecretKind.GitHubGistPat, GitHubPatInput.Trim()), CancellationToken.None);
+            _isLoadingState = true;
+            GitHubPatInput = string.Empty;
+            _isLoadingState = false;
+        }
+
+        SyncTargetConfig nextTarget = BuildTargetConfig(local.SyncTarget);
+        LocalDeviceConfig updated = local with { SyncTarget = nextTarget };
+        await _controller.SaveLocalDeviceConfigAsync(updated, CancellationToken.None);
+        _localConfig = updated;
+        IsDirty = false;
+    }
+
     private async Task RefreshBackupsAsync(CancellationToken ct = default)
     {
         RollingBackups.Clear();
@@ -350,7 +432,7 @@ public sealed partial class SyncBackupViewModel : ObservableObject
             if (restored is not null)
             {
                 await _controller.SaveAppConfigAsync(restored, CancellationToken.None);
-                _toastService.ShowSuccess(Loc["Common.Saved"]);
+                _toastService.ShowSuccess(Loc["Sync.RestoredToast"]);
                 await RefreshBackupsAsync();
             }
         }

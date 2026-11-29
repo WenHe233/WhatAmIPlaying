@@ -16,21 +16,43 @@ public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogC
     {
         Preset = preset;
         LocalizedDefaultName = localizedDefaultName;
+        TrackingModeOptions =
+        [
+            new LocalizedOption<TrackingMode>(TrackingMode.ProcessLifetime, "Tracking.ProcessLifetime"),
+            new LocalizedOption<TrackingMode>(TrackingMode.ForegroundOnly, "Tracking.ForegroundOnly")
+        ];
+
         _displayTemplateOverride = existingOverride?.DisplayTemplateOverride ?? string.Empty;
         _trackingMode = existingOverride?.TrackingModeOverride ?? preset.TrackingMode;
+        _selectedTrackingModeOption = TrackingModeOptions.First(o => o.Value == _trackingMode);
         _enabled = existingOverride?.Enabled ?? true;
     }
 
     public LocalizationService Loc => LocalizationService.Current;
     public PresetRule Preset { get; }
     public string LocalizedDefaultName { get; }
+    public IReadOnlyList<LocalizedOption<TrackingMode>> TrackingModeOptions { get; }
 
     public event EventHandler<object?>? RequestClose;
     public void Close() => RequestClose?.Invoke(this, null);
 
     [ObservableProperty] private string _displayTemplateOverride;
     [ObservableProperty] private TrackingMode _trackingMode;
+    [ObservableProperty] private LocalizedOption<TrackingMode> _selectedTrackingModeOption;
     [ObservableProperty] private bool _enabled;
+
+    partial void OnSelectedTrackingModeOptionChanged(LocalizedOption<TrackingMode> value)
+    {
+        if (value is not null && TrackingMode != value.Value)
+            TrackingMode = value.Value;
+    }
+
+    partial void OnTrackingModeChanged(TrackingMode value)
+    {
+        LocalizedOption<TrackingMode>? matching = TrackingModeOptions.FirstOrDefault(o => o.Value == value);
+        if (matching is not null && !ReferenceEquals(SelectedTrackingModeOption, matching))
+            SelectedTrackingModeOption = matching;
+    }
 
     [RelayCommand]
     private void SaveOverride()
@@ -58,6 +80,9 @@ public sealed partial class PresetItemViewModel : ObservableObject
     private readonly Func<PresetItemViewModel, Task> _onCustomize;
     private readonly Func<PresetItemViewModel, Task> _onReset;
 
+    private RuleOverride? _override;
+    private bool _suppressToggleCallback;
+
     public PresetItemViewModel(
         PresetRule preset,
         RuleOverride? currentOverride,
@@ -68,38 +93,83 @@ public sealed partial class PresetItemViewModel : ObservableObject
         Func<PresetItemViewModel, Task> onReset)
     {
         Preset = preset;
-        Override = currentOverride;
+        _override = currentOverride;
         LocalizedDefaultName = preset.ResolveLocalizedName(broadcastLanguage);
-        EffectiveDisplayName = !string.IsNullOrWhiteSpace(currentOverride?.DisplayTemplateOverride)
-            ? currentOverride.DisplayTemplateOverride
-            : LocalizedDefaultName;
         IsDetectedOnDevice = isDetectedOnDevice;
-        HasOverride = currentOverride is not null;
         _isEnabled = currentOverride?.Enabled ?? true;
         _onToggle = onToggle;
         _onCustomize = onCustomize;
         _onReset = onReset;
+
+        LocalizationService.Current.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(CategoryLabel));
+            OnPropertyChanged(nameof(PlatformLabel));
+        };
     }
 
     public LocalizationService Loc => LocalizationService.Current;
     public PresetRule Preset { get; }
-    public RuleOverride? Override { get; }
+    public RuleOverride? Override => _override;
     public string LocalizedDefaultName { get; }
-    public string EffectiveDisplayName { get; }
+    public string EffectiveDisplayName => !string.IsNullOrWhiteSpace(_override?.DisplayTemplateOverride)
+        ? _override.DisplayTemplateOverride
+        : LocalizedDefaultName;
     public string TargetPlatformId => Preset.TargetPlatformId;
     public PlatformKind Platform => Preset.Platform;
+    public string PlatformLabel => Preset.Platform switch
+    {
+        PlatformKind.Windows => Loc["Common.Windows"],
+        PlatformKind.Android => Loc["Common.Android"],
+        _ => Loc["Common.All"]
+    };
     public string Category => Preset.Category;
+    public string CategoryLabel => Loc.GetCategoryLabel(Preset.Category);
     public bool IsDetectedOnDevice { get; }
-    public bool HasOverride { get; }
+    public bool HasOverride => _override is not null;
 
     [ObservableProperty]
     private bool _isEnabled;
 
     partial void OnIsEnabledChanged(bool value)
     {
-        bool previous = Override?.Enabled ?? true;
+        if (_suppressToggleCallback)
+            return;
+
+        bool previous = _override?.Enabled ?? true;
         if (value != previous)
             _ = _onToggle(this, value);
+    }
+
+    public void ApplyOverrideInPlace(RuleOverride? nextOverride)
+    {
+        _override = nextOverride;
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = nextOverride?.Enabled ?? true;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
+
+        OnPropertyChanged(nameof(Override));
+        OnPropertyChanged(nameof(EffectiveDisplayName));
+        OnPropertyChanged(nameof(HasOverride));
+    }
+
+    public void RevertEnabled(bool previousEnabled)
+    {
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = previousEnabled;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
     }
 
     [RelayCommand]
@@ -130,6 +200,11 @@ public sealed partial class PresetsViewModel : ObservableObject
         _toastService = toastService;
         _dialogService = dialogService;
         _isCompactViewport = isCompactViewport;
+
+        LocalizationService.Current.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(SelectedCategoryLabel));
+        };
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -153,6 +228,23 @@ public sealed partial class PresetsViewModel : ObservableObject
     public bool IsPlatformWindows => SelectedPlatformFilter == "windows";
     public bool IsPlatformAndroid => SelectedPlatformFilter == "android";
     public bool HasActiveCategoryFilter => SelectedCategory != "all";
+    public string SelectedCategoryLabel => Loc.GetCategoryLabel(SelectedCategory);
+
+    public int SelectedPlatformIndex
+    {
+        get => SelectedPlatformFilter switch
+        {
+            "windows" => 1,
+            "android" => 2,
+            _ => 0
+        };
+        set => SelectedPlatformFilter = value switch
+        {
+            1 => "windows",
+            2 => "android",
+            _ => "all"
+        };
+    }
 
     partial void OnSearchTextChanged(string value) => RebuildList();
 
@@ -164,6 +256,7 @@ public sealed partial class PresetsViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCategoryCreative));
         OnPropertyChanged(nameof(IsCategoryDev));
         OnPropertyChanged(nameof(HasActiveCategoryFilter));
+        OnPropertyChanged(nameof(SelectedCategoryLabel));
         RebuildList();
     }
 
@@ -172,6 +265,7 @@ public sealed partial class PresetsViewModel : ObservableObject
         OnPropertyChanged(nameof(IsPlatformAll));
         OnPropertyChanged(nameof(IsPlatformWindows));
         OnPropertyChanged(nameof(IsPlatformAndroid));
+        OnPropertyChanged(nameof(SelectedPlatformIndex));
         RebuildList();
     }
 
@@ -215,11 +309,14 @@ public sealed partial class PresetsViewModel : ObservableObject
 
     private async Task TogglePresetAsync(PresetItemViewModel item, bool enabled)
     {
-        RuleOverride updated = item.Override is not null
+        bool previousEnabled = item.Override?.Enabled ?? true;
+        RuleOverride candidate = item.Override is not null
             ? item.Override with { Enabled = enabled, UpdatedAtUtc = DateTimeOffset.UtcNow }
             : new RuleOverride(item.Preset.PresetId, enabled, null, null, DateTimeOffset.UtcNow);
 
-        await SaveOverrideAsync(updated);
+        bool saved = await SaveOverrideCoreAsync(candidate, item);
+        if (!saved)
+            item.RevertEnabled(previousEnabled);
     }
 
     private async Task CustomizePresetAsync(PresetItemViewModel item)
@@ -232,7 +329,7 @@ public sealed partial class PresetsViewModel : ObservableObject
             isCompactViewport: _isCompactViewport());
 
         if (result is not null)
-            await SaveOverrideAsync(result);
+            await SaveOverrideCoreAsync(result, item);
     }
 
     private async Task ResetPresetOverrideAsync(PresetItemViewModel item)
@@ -248,7 +345,7 @@ public sealed partial class PresetsViewModel : ObservableObject
             };
             await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
             _appConfig = updated;
-            RebuildList();
+            item.ApplyOverrideInPlace(null);
             _toastService.ShowInfo(Loc["Presets.ResetOverride"]);
         }
         catch (Exception ex)
@@ -257,13 +354,25 @@ public sealed partial class PresetsViewModel : ObservableObject
         }
     }
 
-    private async Task SaveOverrideAsync(RuleOverride ov)
+    private static bool IsNoOpOverride(RuleOverride ov)
+        => ov.Enabled != false
+           && string.IsNullOrWhiteSpace(ov.DisplayTemplateOverride)
+           && ov.TrackingModeOverride is null;
+
+    private async Task<bool> SaveOverrideCoreAsync(RuleOverride ov, PresetItemViewModel? itemToUpdateInPlace)
     {
         try
         {
             AppConfig config = _appConfig ?? await _controller.GetAppConfigAsync(CancellationToken.None);
             var list = config.PresetOverrides.Where(o => o.PresetId != ov.PresetId).ToList();
-            list.Add(ov);
+            RuleOverride? storedOverride = null;
+
+            // Remove empty no-op overrides when preset returns to default enabled state with no template/tracking override
+            if (!IsNoOpOverride(ov))
+            {
+                list.Add(ov);
+                storedOverride = ov;
+            }
 
             AppConfig updated = config with
             {
@@ -272,12 +381,19 @@ public sealed partial class PresetsViewModel : ObservableObject
             };
             await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
             _appConfig = updated;
-            RebuildList();
+
+            if (itemToUpdateInPlace is not null)
+                itemToUpdateInPlace.ApplyOverrideInPlace(storedOverride);
+            else
+                RebuildList();
+
             _toastService.ShowSuccess(Loc["Common.Saved"]);
+            return true;
         }
         catch (Exception ex)
         {
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+            return false;
         }
     }
 

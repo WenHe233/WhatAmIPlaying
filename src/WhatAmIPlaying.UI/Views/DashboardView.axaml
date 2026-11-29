@@ -5,202 +5,241 @@
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.DashboardView"
              x:DataType="vm:DashboardViewModel">
-    <ScrollViewer Padding="20,18">
-        <StackPanel MaxWidth="920" Spacing="16">
-
-            <!-- Header -->
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                <StackPanel Spacing="2">
+    <Grid RowDefinitions="Auto,*">
+        <!-- Sticky Top Header -->
+        <Border Grid.Row="0" Classes="WaipStickyHeader">
+            <Grid MaxWidth="920" HorizontalAlignment="Stretch" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Loc[Dashboard.Title]}" Classes="WaipPageTitle" />
                     <TextBlock Text="{Binding StateDescription}" Classes="WaipCaption" />
                 </StackPanel>
-                <u:Badge Grid.Column="1"
-                         VerticalAlignment="Center"
-                         Header="{Binding AppVersion, StringFormat='v{0}'}">
-                    <Border Classes="WaipTag">
-                        <TextBlock Text="{Binding AccountDisplayText}" FontSize="12" FontWeight="Medium" />
-                    </Border>
-                </u:Badge>
+                <WrapPanel Grid.Column="1"
+                           Orientation="Horizontal"
+                           ItemSpacing="6"
+                           LineSpacing="4"
+                           VerticalAlignment="Center">
+                    <Label Theme="{StaticResource TagLabel}"
+                           Classes="Blue"
+                           Content="{Binding AccountDisplayText}" />
+                    <Label Theme="{StaticResource TagLabel}"
+                           Classes="Grey"
+                           Content="{Binding AppVersion, StringFormat='v{0}'}" />
+                </WrapPanel>
             </Grid>
+        </Border>
 
-            <!-- Urgent Auth Expired Banner -->
-            <u:Banner IsVisible="{Binding IsAuthExpired}"
-                      Type="Error"
-                      Header="{Binding Loc[Dashboard.AuthExpiredTitle]}"
-                      Content="{Binding Loc[Dashboard.AuthExpiredBody]}"
-                      CanClose="False" />
-            <Button IsVisible="{Binding IsAuthExpired}"
-                    Classes="Danger"
-                    HorizontalAlignment="Left"
-                    Content="{Binding Loc[Dashboard.SignInNow]}"
-                    Command="{Binding OpenSignInCommand}" />
+        <!-- Scrollable Content (zero ScrollViewer.Padding) -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel MaxWidth="920"
+                        HorizontalAlignment="Stretch"
+                        Margin="20,18,20,24"
+                        Spacing="16">
 
-            <!-- Purple Steam Invisible Ghost u:Banner -->
-            <Border Classes="WaipGhostCard" Padding="4" IsVisible="{Binding IsInvisiblePersona}">
-                <u:Banner Type="Information"
-                          Header="{Binding Loc[Dashboard.InvisibleBannerTitle]}"
-                          Content="{Binding Loc[Dashboard.InvisibleBannerBody]}"
+                <!-- Urgent Auth Expired Banner with integrated Sign-In CTA -->
+                <u:Banner IsVisible="{Binding IsAuthExpired}"
+                          Classes="Bordered"
+                          Type="Error"
+                          Header="{Binding Loc[Dashboard.AuthExpiredTitle]}"
                           CanClose="False">
-                    <u:Banner.Icon>
+                    <u:Banner.Content>
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="{Binding Loc[Dashboard.AuthExpiredBody]}" TextWrapping="Wrap" />
+                            <Button Classes="Danger"
+                                    HorizontalAlignment="Left"
+                                    Content="{Binding Loc[Dashboard.SignInNow]}"
+                                    Command="{Binding OpenSignInCommand}" />
+                        </StackPanel>
+                    </u:Banner.Content>
+                </u:Banner>
+
+                <!-- Purple Steam Invisible Ghost Notice -->
+                <Border Classes="WaipGhostCard" IsVisible="{Binding IsInvisiblePersona}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                         <PathIcon Width="20"
                                   Height="20"
+                                  VerticalAlignment="Top"
+                                  Margin="0,2,0,0"
                                   Data="{StaticResource WaipIconGhost}"
                                   Foreground="{DynamicResource SemiPurple6}" />
-                    </u:Banner.Icon>
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <TextBlock Text="{Binding Loc[Dashboard.InvisibleBannerTitle]}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SemiPurple6}"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding Loc[Dashboard.InvisibleBannerBody]}"
+                                       Classes="WaipCaption" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Calm Tuesday Maintenance Banner -->
+                <u:Banner IsVisible="{Binding IsReconnecting}"
+                          Classes="Bordered"
+                          Type="Warning"
+                          Header="{Binding Loc[Dashboard.TuesdayBannerTitle]}"
+                          Content="{Binding TuesdayBannerBody}"
+                          CanClose="False" />
+
+                <!-- PassiveOnly + Session Offline Warning Banner (no double wrapper) -->
+                <u:Banner IsVisible="{Binding ShowPassiveOfflineWarning}"
+                          Classes="Bordered"
+                          Type="Warning"
+                          Header="{Binding Loc[Persona.PassiveOfflineBannerTitle]}"
+                          CanClose="False">
+                    <u:Banner.Content>
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="{Binding Loc[Persona.PassiveOfflineBannerBody]}" TextWrapping="Wrap" />
+                            <Button Classes="Primary"
+                                    HorizontalAlignment="Left"
+                                    Content="{Binding Loc[Persona.EnableAutoOnlineBtn]}"
+                                    Command="{Binding EnableAutoOnlineCommand}" />
+                        </StackPanel>
+                    </u:Banner.Content>
                 </u:Banner>
-            </Border>
 
-            <!-- Calm Tuesday Maintenance Banner -->
-            <u:Banner IsVisible="{Binding IsReconnecting}"
-                      Type="Warning"
-                      Header="{Binding Loc[Dashboard.TuesdayBannerTitle]}"
-                      Content="{Binding TuesdayBannerBody}"
-                      CanClose="False" />
-
-            <!-- PassiveOnly + Session Offline Warning Banner -->
-            <Border Classes="WaipSubtleCard"
-                    Padding="12"
-                    BorderBrush="{DynamicResource SemiColorWarning}"
-                    IsVisible="{Binding ShowPassiveOfflineWarning}">
-                <StackPanel Spacing="10">
-                    <u:Banner Type="Warning"
-                              Header="{Binding Loc[Persona.PassiveOfflineBannerTitle]}"
-                              Content="{Binding Loc[Persona.PassiveOfflineBannerBody]}"
-                              CanClose="False" />
-                    <Button Classes="Primary"
-                            HorizontalAlignment="Left"
-                            Content="{Binding Loc[Persona.EnableAutoOnlineBtn]}"
-                            Command="{Binding EnableAutoOnlineCommand}" />
-                </StackPanel>
-            </Border>
-
-            <!-- Non-Blocking Android OEM Health Banner -->
-            <Border Classes="WaipCard" IsVisible="{Binding ShowAndroidOemHealthBanner}">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                    <PathIcon Width="20"
-                              Height="20"
-                              Data="{StaticResource WaipIconBatteryHeart}"
-                              Foreground="{DynamicResource SemiColorWarning}" />
-                    <StackPanel Grid.Column="1" Spacing="2">
-                        <TextBlock Text="{Binding Loc[Dashboard.OemHealthBannerTitle]}" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding Loc[Dashboard.OemHealthBannerBody]}" Classes="WaipCaption" />
-                    </StackPanel>
-                    <Button Grid.Column="2"
-                            VerticalAlignment="Center"
-                            Content="{Binding Loc[Dashboard.OpenOemHealth]}"
-                            Command="{Binding OpenOemHealthSettingsCommand}" />
-                </Grid>
-            </Border>
-
-            <!-- Hero Status Card with u:Skeleton IPC cold-connect placeholder & 8-state u:DualBadge -->
-            <u:Skeleton IsLoading="{Binding IsLoadingSnapshot}" IsActive="True">
-                <Border Classes="WaipCard">
-                    <StackPanel Spacing="14">
-                        <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="8">
-                            <u:DualBadge Header="{Binding Loc[App.Subtitle]}"
-                                         Content="{Binding StateTitle}"
-                                         HeaderBackground="{Binding StateAccentBrush}"
-                                         HeaderForeground="#FFFFFF" />
-                            <Border Classes="WaipStatusPill"
-                                    Background="{Binding StateSoftBackground}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <PathIcon Width="14"
-                                              Height="14"
-                                              Data="{Binding StateIconKey, Converter={x:Static conv:WaipConverters.IconKeyToGeometry}}"
-                                              Foreground="{Binding StateAccentBrush}" />
-                                    <TextBlock Text="{Binding ActiveBroadcastTier, Converter={x:Static conv:WaipConverters.PriorityTierToLabel}}"
-                                               FontSize="12"
-                                               FontWeight="Medium"
-                                               Foreground="{Binding StateAccentBrush}" />
-                                </StackPanel>
-                            </Border>
-                        </WrapPanel>
-
-                        <Border Classes="WaipSubtleCard">
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding Loc[Dashboard.ActiveBroadcast]}" Classes="WaipCaption" />
-                                <TextBlock Text="{Binding BroadcastDisplayText}"
-                                           FontSize="18"
-                                           FontWeight="SemiBold"
-                                           TextWrapping="Wrap" />
+                <!-- Non-Blocking Android OEM Health Banner -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16" IsVisible="{Binding ShowAndroidOemHealthBanner}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <PathIcon Width="20"
+                                      Height="20"
+                                      VerticalAlignment="Top"
+                                      Margin="0,2,0,0"
+                                      Data="{StaticResource WaipIconBatteryHeart}"
+                                      Foreground="{DynamicResource SemiColorWarning}" />
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock Text="{Binding Loc[Dashboard.OemHealthBannerTitle]}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Loc[Dashboard.OemHealthBannerBody]}" Classes="WaipCaption" />
                             </StackPanel>
-                        </Border>
-
-                        <!-- Not signed in quick CTA -->
-                        <Button IsVisible="{Binding !IsSignedIn}"
-                                Classes="Primary"
-                                HorizontalAlignment="Left"
-                                Content="{Binding Loc[Dashboard.SignInNow]}"
-                                Command="{Binding OpenSignInCommand}" />
+                        </Grid>
+                        <Button HorizontalAlignment="Left"
+                                Content="{Binding Loc[Dashboard.OpenOemHealth]}"
+                                Command="{Binding OpenOemHealthSettingsCommand}" />
                     </StackPanel>
                 </Border>
-            </u:Skeleton>
 
-            <!-- Quick Privacy Controls with u:PopConfirm -->
-            <Border Classes="WaipCard">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="{Binding Loc[Dashboard.QuickActions]}" Classes="WaipSectionTitle" />
+                <!-- Hero Status Card with u:Skeleton IPC cold-connect placeholder & 8-state u:DualBadge -->
+                <u:Skeleton IsLoading="{Binding IsLoadingSnapshot}" IsActive="True">
+                    <Border Theme="{StaticResource CardBorder}" Padding="16">
+                        <StackPanel Spacing="14">
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="8">
+                                <u:DualBadge Header="{Binding Loc[App.Subtitle]}"
+                                             Content="{Binding StateTitle}"
+                                             HeaderBackground="{Binding StateAccentBrush}"
+                                             HeaderForeground="#FFFFFF" />
+                                <Border Classes="WaipStatusPill"
+                                        Background="{Binding StateSoftBackground}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <PathIcon Width="14"
+                                                  Height="14"
+                                                  Data="{Binding StateIconKey, Converter={x:Static conv:WaipConverters.IconKeyToGeometry}}"
+                                                  Foreground="{Binding StateAccentBrush}" />
+                                        <TextBlock Text="{Binding ActiveBroadcastTierLabel}"
+                                                   FontSize="12"
+                                                   FontWeight="Medium"
+                                                   Foreground="{Binding StateAccentBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </WrapPanel>
 
-                    <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
-                        <Button IsVisible="{Binding IsPrivacyPaused}"
-                                Classes="Primary"
-                                Content="{Binding Loc[Dashboard.ResumeSync]}"
-                                Command="{Binding ResumeFromPauseCommand}" />
+                            <Border Classes="WaipSubtleCard">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{Binding Loc[Dashboard.ActiveBroadcast]}" Classes="WaipCaption" />
+                                    <TextBlock Text="{Binding BroadcastDisplayText}"
+                                               FontSize="18"
+                                               FontWeight="SemiBold"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock IsVisible="{Binding HasPrivacyPauseStatusText}"
+                                               Text="{Binding PrivacyPauseStatusText}"
+                                               FontSize="12"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource SemiColorWarning}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,4,0,0" />
+                                </StackPanel>
+                            </Border>
 
-                        <u:PopConfirm IsVisible="{Binding !IsPrivacyPaused}"
-                                      PopupHeader="{Binding Loc[Dashboard.ConfirmPauseHeader]}"
-                                      PopupContent="{Binding Loc[Dashboard.ConfirmPauseBody]}"
-                                      ConfirmCommand="{Binding Pause15MinutesCommand}">
-                            <Button Content="{Binding Loc[Dashboard.Pause15m]}" />
-                        </u:PopConfirm>
-
-                        <u:PopConfirm IsVisible="{Binding !IsPrivacyPaused}"
-                                      PopupHeader="{Binding Loc[Dashboard.ConfirmPauseHeader]}"
-                                      PopupContent="{Binding Loc[Dashboard.ConfirmPauseBody]}"
-                                      ConfirmCommand="{Binding Pause1HourCommand}">
-                            <Button Content="{Binding Loc[Dashboard.Pause1h]}" />
-                        </u:PopConfirm>
-
-                        <u:PopConfirm IsVisible="{Binding !IsPrivacyPaused}"
-                                      PopupHeader="{Binding Loc[Dashboard.ConfirmPauseHeader]}"
-                                      PopupContent="{Binding Loc[Dashboard.ConfirmPauseBody]}"
-                                      ConfirmCommand="{Binding PauseIndefinitelyCommand}">
-                            <Button Content="{Binding Loc[Dashboard.PauseIndefinite]}" />
-                        </u:PopConfirm>
-
-                        <u:PopConfirm PopupHeader="{Binding Loc[Dashboard.ConfirmClearHeader]}"
-                                      PopupContent="{Binding Loc[Dashboard.ConfirmClearBody]}"
-                                      ConfirmCommand="{Binding ForceClearPresenceCommand}">
-                            <Button Classes="Warning"
-                                    Content="{Binding Loc[Dashboard.ForceClear]}" />
-                        </u:PopConfirm>
-                    </WrapPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- 1-Tap Live Match Inspector Shortcut Card -->
-            <Border Classes="WaipCard">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
-                    <Border Width="42"
-                            Height="42"
-                            CornerRadius="10"
-                            Background="{DynamicResource SemiColorPrimaryLight}">
-                        <PathIcon Width="20"
-                                  Height="20"
-                                  Data="{StaticResource WaipIconInspector}"
-                                  Foreground="{DynamicResource SemiColorPrimary}" />
+                            <!-- Not signed in quick CTA -->
+                            <Button IsVisible="{Binding !IsSignedIn}"
+                                    Classes="Primary"
+                                    HorizontalAlignment="Left"
+                                    Content="{Binding Loc[Dashboard.SignInNow]}"
+                                    Command="{Binding OpenSignInCommand}" />
+                        </StackPanel>
                     </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                        <TextBlock Text="{Binding Loc[Dashboard.InspectorShortcutTitle]}" Classes="WaipSectionTitle" />
-                        <TextBlock Text="{Binding Loc[Dashboard.InspectorShortcutBody]}" Classes="WaipCaption" />
+                </u:Skeleton>
+
+                <!-- Quick Privacy Controls (instant 15m pause + specific PopConfirm for 1h / Indefinite / Clear) -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{Binding Loc[Dashboard.QuickActions]}" Classes="WaipSectionTitle" />
+
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="10">
+                            <Button IsVisible="{Binding IsPrivacyPaused}"
+                                    Classes="Primary"
+                                    Content="{Binding Loc[Dashboard.ResumeSync]}"
+                                    Command="{Binding ResumeFromPauseCommand}" />
+
+                            <Button IsVisible="{Binding !IsPrivacyPaused}"
+                                    Content="{Binding Loc[Dashboard.Pause15m]}"
+                                    Command="{Binding Pause15MinutesCommand}" />
+
+                            <u:PopConfirm IsVisible="{Binding !IsPrivacyPaused}"
+                                          Classes="Warning"
+                                          HandleAsyncCommand="True"
+                                          PopupHeader="{Binding Loc[Dashboard.ConfirmPause1hHeader]}"
+                                          PopupContent="{Binding Loc[Dashboard.ConfirmPause1hBody]}"
+                                          ConfirmCommand="{Binding Pause1HourCommand}">
+                                <Button Content="{Binding Loc[Dashboard.Pause1h]}" />
+                            </u:PopConfirm>
+
+                            <u:PopConfirm IsVisible="{Binding !IsPrivacyPaused}"
+                                          Classes="Warning"
+                                          HandleAsyncCommand="True"
+                                          PopupHeader="{Binding Loc[Dashboard.ConfirmPauseIndefHeader]}"
+                                          PopupContent="{Binding Loc[Dashboard.ConfirmPauseIndefBody]}"
+                                          ConfirmCommand="{Binding PauseIndefinitelyCommand}">
+                                <Button Content="{Binding Loc[Dashboard.PauseIndefinite]}" />
+                            </u:PopConfirm>
+
+                            <u:PopConfirm Classes="Warning"
+                                          HandleAsyncCommand="True"
+                                          PopupHeader="{Binding Loc[Dashboard.ConfirmClearHeader]}"
+                                          PopupContent="{Binding Loc[Dashboard.ConfirmClearBody]}"
+                                          ConfirmCommand="{Binding ForceClearPresenceCommand}">
+                                <Button Classes="Warning"
+                                        Content="{Binding Loc[Dashboard.ForceClear]}" />
+                            </u:PopConfirm>
+                        </WrapPanel>
                     </StackPanel>
-                    <Button Grid.Column="2"
-                            Classes="Primary"
-                            VerticalAlignment="Center"
-                            Content="{Binding Loc[Dashboard.OpenInspector]}"
-                            Command="{Binding OpenLiveInspectorCommand}" />
-                </Grid>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                </Border>
+
+                <!-- 1-Tap Live Match Inspector Shortcut Card -->
+                <Border Theme="{StaticResource CardBorder}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+                            <Border Width="42"
+                                    Height="42"
+                                    CornerRadius="10"
+                                    VerticalAlignment="Top"
+                                    Background="{DynamicResource SemiColorPrimaryLight}">
+                                <PathIcon Width="20"
+                                          Height="20"
+                                          Data="{StaticResource WaipIconInspector}"
+                                          Foreground="{DynamicResource SemiColorPrimary}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                <TextBlock Text="{Binding Loc[Dashboard.InspectorShortcutTitle]}" Classes="WaipSectionTitle" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Loc[Dashboard.InspectorShortcutBody]}" Classes="WaipCaption" />
+                            </StackPanel>
+                        </Grid>
+                        <Button Classes="Primary"
+                                HorizontalAlignment="Left"
+                                Content="{Binding Loc[Dashboard.OpenInspector]}"
+                                Command="{Binding OpenLiveInspectorCommand}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

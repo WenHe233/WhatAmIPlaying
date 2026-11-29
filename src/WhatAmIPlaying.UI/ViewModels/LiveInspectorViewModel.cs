@@ -10,6 +10,7 @@ using WhatAmIPlaying.UI.Services;
 
 /// <summary>
 /// 5-stage live match explanation ViewModel ("Why isn't my game showing?").
+/// Fully localized in zh-CN / en-US and refreshes live on UiLanguage switch.
 /// </summary>
 public sealed partial class LiveInspectorViewModel : ObservableObject
 {
@@ -67,7 +68,7 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
     [ObservableProperty] private bool _showRealGameExplanation;
     [ObservableProperty] private string _realGameExplanationText = string.Empty;
 
-    // Descriptions fields
+    // Structured telemetry fields
     [ObservableProperty] private string _foregroundSummary = "-";
     [ObservableProperty] private string _mediaSummary = "-";
     [ObservableProperty] private string _idleSummary = "-";
@@ -139,16 +140,21 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
     private void RecomputeProjections()
     {
         MatchExplanation m = _match;
+        string idleLabel = LocalizeIdleReason(m.CurrentIdleReason);
+        string verdictLabel = LocalizeVerdict(m.Verdict);
+        string arbLabel = LocalizeArbitration(m.ArbitrationState);
+        string personaLabel = LocalizePersona(m.ObservedPersona);
+        string policyLabel = LocalizePersonaPolicy(m.ConfiguredPersonaMode);
 
         // Stage 1: Capture
         bool hasFg = !string.IsNullOrWhiteSpace(m.ForegroundPlatformId);
         bool hasMedia = !string.IsNullOrWhiteSpace(m.ActiveMediaSource);
         Stage1Type = (hasFg || hasMedia) ? TimelineItemType.Success : TimelineItemType.Default;
         Stage1Detail = hasFg
-            ? $"{m.ForegroundDisplayLabel ?? m.ForegroundPlatformId} ({m.ForegroundPlatformId}) | Idle: {m.CurrentIdleReason}"
+            ? Loc.Format("Inspector.Stage1.Foreground", m.ForegroundDisplayLabel ?? m.ForegroundPlatformId!, m.ForegroundPlatformId!, idleLabel)
             : hasMedia
-                ? $"Media: {m.ActiveMediaSource} | Idle: {m.CurrentIdleReason}"
-                : $"Idle: {m.CurrentIdleReason} ({m.CurrentIdleDuration.TotalSeconds:F0}s)";
+                ? Loc.Format("Inspector.Stage1.Media", m.ActiveMediaSource!, idleLabel)
+                : Loc.Format("Inspector.Stage1.Idle", idleLabel, m.CurrentIdleDuration.TotalSeconds);
 
         // Stage 2: Privacy & Denylist Gate
         Stage2Type = m.Verdict switch
@@ -159,11 +165,11 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
         };
         Stage2Detail = m.Verdict switch
         {
-            RuleVerdictKind.BlockedByHardDenylist => "Blocked by non-overridable HardSensitiveDenylist",
-            RuleVerdictKind.BlockedBySensitiveTitle => "Blocked by sensitive/incognito window title gate",
-            RuleVerdictKind.IgnoredLauncher => "Filtered by LauncherIgnoreList (26 game launchers)",
+            RuleVerdictKind.BlockedByHardDenylist => Loc["Inspector.Stage2.HardDenied"],
+            RuleVerdictKind.BlockedBySensitiveTitle => Loc["Inspector.Stage2.SensitiveTitle"],
+            RuleVerdictKind.IgnoredLauncher => Loc["Inspector.Stage2.IgnoredLauncher"],
             RuleVerdictKind.PrivacyPaused => Loc["State.PrivacyPaused"],
-            _ => "Passed privacy & launcher gates"
+            _ => Loc["Inspector.Stage2.Passed"]
         };
 
         // Stage 3: Rule & Preset Match
@@ -177,10 +183,15 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
         Stage3Detail = m.Verdict switch
         {
             RuleVerdictKind.MatchedRule or RuleVerdictKind.MatchedMedia =>
-                $"{m.MatchedRuleId} -> \"{m.ProposedDisplayText}\" ({m.ProposedTier})",
-            RuleVerdictKind.RuleFaulted => $"Rule fault: {m.RuleFaultDetail ?? "Regex validation/timeout"}",
-            RuleVerdictKind.NoRuleMatched => $"No enabled rule matches {m.ForegroundPlatformId ?? "-"}",
-            _ => m.Verdict.ToString()
+                Loc.Format("Inspector.Stage3.Matched",
+                    m.MatchedRuleId ?? "-",
+                    m.ProposedDisplayText ?? "-",
+                    Loc.GetPriorityTierLabel(m.ProposedTier)),
+            RuleVerdictKind.RuleFaulted =>
+                Loc.Format("Inspector.Stage3.Faulted", m.RuleFaultDetail ?? Loc["Inspector.Stage3.FaultDefault"]),
+            RuleVerdictKind.NoRuleMatched =>
+                Loc.Format("Inspector.Stage3.NoMatch", m.ForegroundPlatformId ?? "-"),
+            _ => verdictLabel
         };
 
         // Stage 4: Debounce & Transient Holds
@@ -214,7 +225,7 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
             Stage4Type = (m.Verdict is RuleVerdictKind.MatchedRule or RuleVerdictKind.MatchedMedia)
                 ? TimelineItemType.Success
                 : TimelineItemType.Default;
-            Stage4Detail = "Settled (no active debounce or transient hold)";
+            Stage4Detail = Loc["Inspector.Stage4.Settled"];
         }
 
         // Stage 5: Arbitration & Steam Echo
@@ -234,13 +245,14 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
             _ => TimelineItemType.Default
         };
         string echoMode = m.IsFallbackMode
-            ? "Fallback (game_name)"
+            ? Loc["Inspector.Echo.Fallback"]
             : m.ModIdEchoVerified
-                ? "Verified ModID (0x5741)"
-                : "Unverified";
-        string stage5Base = $"{m.ArbitrationState} | Steam: {(m.IsSteamConnected ? "Connected" : "Offline")} | {echoMode}";
+                ? Loc["Inspector.Echo.Verified"]
+                : Loc["Inspector.Echo.Unverified"];
+        string steamStatus = m.IsSteamConnected ? Loc["Inspector.Steam.Connected"] : Loc["Inspector.Steam.Offline"];
+        string stage5Base = Loc.Format("Inspector.Stage5.Detail", arbLabel, steamStatus, echoMode);
         Stage5Detail = isActivePassiveOffline
-            ? $"{stage5Base} (Session Offline · PassiveOnly)"
+            ? stage5Base + Loc["Inspector.Stage5.PassiveOfflineSuffix"]
             : stage5Base;
 
         // Quick-add banner
@@ -253,22 +265,77 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
         ShowPassiveOfflineWarning = isPassiveSessionOffline;
         ShowPeerYieldExplanation = m.ArbitrationState == ArbitrationStateKind.YieldedToPeer;
         string peerDesc = m.YieldedToExternalShortcut
-            ? "Manual Steam Shortcut"
-            : m.YieldedPeerPlatform?.ToString() ?? "Peer Device";
+            ? Loc["Inspector.Peer.ExternalShortcut"]
+            : m.YieldedPeerPlatform switch
+            {
+                PlatformKind.Windows => Loc["Common.Windows"],
+                PlatformKind.Android => Loc["Common.Android"],
+                _ => Loc["Inspector.Peer.Unknown"]
+            };
         PeerYieldExplanationText = Loc.Format("Inspector.PeerYieldExplainBody", peerDesc);
 
         ShowRealGameExplanation = m.ArbitrationState == ArbitrationStateKind.YieldedRealGame;
-        RealGameExplanationText = Loc.Format("Inspector.RealGameExplainBody", m.BlockingRealSteamAppId?.ToString() ?? "Local");
+        RealGameExplanationText = Loc.Format("Inspector.RealGameExplainBody", m.BlockingRealSteamAppId?.ToString() ?? Loc["Inspector.RealGame.Local"]);
 
-        // Descriptions values
+        // Telemetry values
         ForegroundSummary = hasFg ? $"{m.ForegroundDisplayLabel ?? m.ForegroundPlatformId} ({m.ForegroundPlatformId})" : "-";
         MediaSummary = hasMedia ? m.ActiveMediaSource! : "-";
-        IdleSummary = $"{m.CurrentIdleReason} ({m.CurrentIdleDuration.TotalSeconds:F0}s)";
-        VerdictSummary = m.Verdict.ToString();
+        IdleSummary = $"{idleLabel} ({m.CurrentIdleDuration.TotalSeconds:F0}s)";
+        VerdictSummary = verdictLabel;
         MatchedRuleSummary = string.IsNullOrWhiteSpace(m.MatchedRuleId) ? "-" : m.MatchedRuleId;
         ProposedTextSummary = string.IsNullOrWhiteSpace(m.ProposedDisplayText) ? "-" : m.ProposedDisplayText;
-        ArbitrationSummary = m.IsStandbySleeping ? $"{m.ArbitrationState} (StandbySleeping)" : m.ArbitrationState.ToString();
-        PersonaSummary = $"{m.ObservedPersona} / {m.ConfiguredPersonaMode}";
+        ArbitrationSummary = m.IsStandbySleeping ? arbLabel + Loc["Inspector.Arb.StandbySuffix"] : arbLabel;
+        PersonaSummary = $"{personaLabel} / {policyLabel}";
         ModIdSummary = echoMode;
     }
+
+    private string LocalizeIdleReason(IdleReason reason) => reason switch
+    {
+        IdleReason.Active => Loc["Inspector.Idle.Active"],
+        IdleReason.UserInputIdle => Loc["Inspector.Idle.UserInputIdle"],
+        IdleReason.SessionLocked => Loc["Inspector.Idle.SessionLocked"],
+        IdleReason.DisplayOffIdle => Loc["Inspector.Idle.DisplayOffIdle"],
+        IdleReason.ScreenOff => Loc["Inspector.Idle.ScreenOff"],
+        IdleReason.SystemSuspending => Loc["Inspector.Idle.SystemSuspending"],
+        IdleReason.StandbySleeping => Loc["Inspector.Idle.StandbySleeping"],
+        IdleReason.ScreenOffMediaOnly => Loc["Inspector.Idle.ScreenOffMediaOnly"],
+        _ => Loc["Inspector.Idle.Active"]
+    };
+
+    private string LocalizeVerdict(RuleVerdictKind verdict) => verdict switch
+    {
+        RuleVerdictKind.BlockedByHardDenylist => Loc["Inspector.Verdict.HardDenied"],
+        RuleVerdictKind.BlockedBySensitiveTitle => Loc["Inspector.Verdict.SensitiveTitle"],
+        RuleVerdictKind.IgnoredLauncher => Loc["Inspector.Verdict.IgnoredLauncher"],
+        RuleVerdictKind.PrivacyPaused => Loc["Inspector.Verdict.PrivacyPaused"],
+        RuleVerdictKind.NoRuleMatched => Loc["Inspector.Verdict.NoRuleMatched"],
+        RuleVerdictKind.RuleFaulted => Loc["Inspector.Verdict.RuleFaulted"],
+        RuleVerdictKind.MatchedRule => Loc["Inspector.Verdict.MatchedRule"],
+        RuleVerdictKind.MatchedMedia => Loc["Inspector.Verdict.MatchedMedia"],
+        _ => Loc["Inspector.Verdict.NoActivity"]
+    };
+
+    private string LocalizeArbitration(ArbitrationStateKind arb) => arb switch
+    {
+        ArbitrationStateKind.Disconnected => Loc["Inspector.Arb.Disconnected"],
+        ArbitrationStateKind.YieldedRealGame => Loc["Inspector.Arb.YieldedRealGame"],
+        ArbitrationStateKind.Idle => Loc["Inspector.Arb.Idle"],
+        ArbitrationStateKind.ActiveOwner => Loc["Inspector.Arb.ActiveOwner"],
+        ArbitrationStateKind.YieldedToPeer => Loc["Inspector.Arb.YieldedToPeer"],
+        _ => Loc["Inspector.Arb.Idle"]
+    };
+
+    private string LocalizePersona(ObservedPersonaKind persona) => persona switch
+    {
+        ObservedPersonaKind.Offline => Loc["Inspector.Persona.Offline"],
+        ObservedPersonaKind.Online => Loc["Inspector.Persona.Online"],
+        ObservedPersonaKind.Invisible => Loc["Inspector.Persona.Invisible"],
+        _ => Loc["Inspector.Persona.Unknown"]
+    };
+
+    private string LocalizePersonaPolicy(PersonaOnlineMode policy) => policy switch
+    {
+        PersonaOnlineMode.PassiveOnly => Loc["Inspector.PersonaPolicy.PassiveOnly"],
+        _ => Loc["Inspector.PersonaPolicy.AutoOnline"]
+    };
 }

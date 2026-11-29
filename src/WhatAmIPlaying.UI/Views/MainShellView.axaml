@@ -9,46 +9,47 @@
              Background="{DynamicResource SemiColorBackground0}">
     <!--
         Root responsive UserControl shell (NEVER UrsaWindow) compatible with both Windows Window and Android SingleView.
-        Embeds <u:OverlayDialogHost HostId="WaipMainHost" /> directly so Android MainActivity.OnDestroy()
-        automatically closes dialogs and unregisters the host on detach.
+        Embeds <u:OverlayDialogHost HostId="WaipMainHost" /> INSIDE SafeAreaPadding so Android bottom drawers
+        respect system navigation bar insets and cleanly unregister on MainActivity.OnDestroy().
     -->
-    <Panel>
-        <!-- Safe-area aware primary container -->
-        <Grid Margin="{Binding SafeAreaPadding}">
-            <!-- 3-Step Progressive Onboarding Gate -->
-            <Panel IsVisible="{Binding ShowOnboarding}">
-                <views:OnboardingView DataContext="{Binding Onboarding}" />
-            </Panel>
+    <Grid Margin="{Binding SafeAreaPadding}">
+        <!-- 3-Step Progressive Onboarding Gate -->
+        <Panel IsVisible="{Binding ShowOnboarding}">
+            <views:OnboardingView DataContext="{Binding Onboarding}" />
+        </Panel>
 
-            <!-- Main Authenticated Responsive Shell -->
-            <DockPanel IsVisible="{Binding !ShowOnboarding}"
-                       LastChildFill="True">
+        <!-- Main Authenticated Responsive Shell -->
+        <DockPanel IsVisible="{Binding !ShowOnboarding}"
+                   LastChildFill="True">
 
-                <!-- Desktop Left Sidebar (>= 720dp) -->
-                <Border DockPanel.Dock="Left"
-                        IsVisible="{Binding !IsCompactLayout}"
-                        Background="{DynamicResource SemiColorNavBackground}"
-                        BorderBrush="{DynamicResource SemiColorBorder}"
-                        BorderThickness="0,0,1,0">
-                    <u:NavMenu ItemsSource="{Binding NavItems}"
-                               SelectedItem="{Binding SelectedNavItem, Mode=TwoWay}"
-                               IsHorizontalCollapsed="{Binding IsNavCollapsed}"
-                               ExpandWidth="228"
-                               CollapseWidth="64"
-                               Padding="8,12">
-                        <u:NavMenu.Header>
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  Margin="6,4,6,14"
+            <!-- Desktop Left Sidebar (>= 720dp) -->
+            <Border DockPanel.Dock="Left"
+                    IsVisible="{Binding !IsCompactLayout}"
+                    Background="{DynamicResource SemiColorNavBackground}"
+                    BorderBrush="{DynamicResource SemiColorBorder}"
+                    BorderThickness="0,0,1,0">
+                <u:NavMenu ItemsSource="{Binding NavItems}"
+                           SelectedItem="{Binding SelectedNavItem, Mode=TwoWay}"
+                           IsHorizontalCollapsed="{Binding IsNavCollapsed, Mode=TwoWay}"
+                           IconBinding="{Binding IconKey, DataType=vm:NavItemModel}"
+                           HeaderBinding="{Binding Label, DataType=vm:NavItemModel}"
+                           Classes="enable_animation"
+                           ExpandWidth="228"
+                           CollapseWidth="64">
+                    <u:NavMenu.Header>
+                        <Panel>
+                            <!-- Expanded Brand Header -->
+                            <Grid IsVisible="{Binding !IsNavCollapsed}"
+                                  ColumnDefinitions="Auto,*"
+                                  Margin="12,14,12,10"
                                   ColumnSpacing="10">
-                                <Image Width="34"
-                                       Height="34"
+                                <Image Width="32"
+                                       Height="32"
                                        Source="avares://WhatAmIPlaying.UI/Assets/app-icon.png"
                                        Stretch="Uniform"
                                        VerticalAlignment="Center"
                                        RenderOptions.BitmapInterpolationMode="HighQuality" />
-                                <StackPanel Grid.Column="1"
-                                            VerticalAlignment="Center"
-                                            IsVisible="{Binding !IsNavCollapsed}">
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                     <TextBlock Text="{Binding Loc[App.Name]}"
                                                FontWeight="SemiBold"
                                                FontSize="14"
@@ -58,35 +59,42 @@
                                                Foreground="{Binding CurrentVisualState, Converter={x:Static conv:WaipConverters.PresenceStateToBrush}}"
                                                TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <Button Grid.Column="2"
-                                        Theme="{DynamicResource BorderlessButton}"
-                                        Command="{Binding ToggleSidebarCommand}"
-                                        Padding="6"
-                                        VerticalAlignment="Center">
-                                    <PathIcon Width="14"
-                                              Height="14"
-                                              Data="{StaticResource SemiIconMenu}" />
-                                </Button>
                             </Grid>
-                        </u:NavMenu.Header>
 
-                        <u:NavMenu.IconTemplate>
-                            <DataTemplate x:DataType="vm:NavItemModel">
-                                <PathIcon Width="16"
-                                          Height="16"
-                                          Data="{Binding IconKey, Converter={x:Static conv:WaipConverters.IconKeyToGeometry}}" />
-                            </DataTemplate>
-                        </u:NavMenu.IconTemplate>
+                            <!-- Collapsed Centered Logo (strictly <= 64px) -->
+                            <Image IsVisible="{Binding IsNavCollapsed}"
+                                   Width="32"
+                                   Height="32"
+                                   Margin="0,14,0,10"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Source="avares://WhatAmIPlaying.UI/Assets/app-icon.png"
+                                   Stretch="Uniform"
+                                   ToolTip.Tip="{Binding Loc[App.Name]}"
+                                   RenderOptions.BitmapInterpolationMode="HighQuality" />
+                        </Panel>
+                    </u:NavMenu.Header>
 
-                        <u:NavMenu.HeaderTemplate>
-                            <DataTemplate x:DataType="vm:NavItemModel">
-                                <TextBlock Text="{Binding Label}"
-                                           VerticalAlignment="Center" />
-                            </DataTemplate>
-                        </u:NavMenu.HeaderTemplate>
+                    <u:NavMenu.IconTemplate>
+                        <DataTemplate x:DataType="x:String">
+                            <PathIcon Width="16"
+                                      Height="16"
+                                      Data="{Binding ., Converter={x:Static conv:WaipConverters.IconKeyToGeometry}}" />
+                        </DataTemplate>
+                    </u:NavMenu.IconTemplate>
 
-                        <u:NavMenu.Footer>
-                            <Border Margin="6,10,6,4"
+                    <u:NavMenu.HeaderTemplate>
+                        <DataTemplate x:DataType="x:String">
+                            <TextBlock Text="{Binding .}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </u:NavMenu.HeaderTemplate>
+
+                    <u:NavMenu.Footer>
+                        <StackPanel Spacing="6" Margin="0,6,0,10">
+                            <!-- Account & Version Card (Expanded only) -->
+                            <Border Margin="10,0"
                                     Padding="10,8"
                                     CornerRadius="8"
                                     Background="{DynamicResource SemiColorFill0}"
@@ -101,66 +109,88 @@
                                                FontSize="11" />
                                 </StackPanel>
                             </Border>
-                        </u:NavMenu.Footer>
-                    </u:NavMenu>
-                </Border>
 
-                <!-- Mobile Bottom Navigation Bar (< 720dp) -->
-                <Border DockPanel.Dock="Bottom"
-                        IsVisible="{Binding IsCompactLayout}"
-                        Background="{DynamicResource SemiColorBackground1}"
-                        BorderBrush="{DynamicResource SemiColorBorder}"
-                        BorderThickness="0,1,0,0"
-                        Padding="6,4">
-                    <UniformGrid Columns="4">
-                        <RadioButton Classes="WaipBottomTab"
-                                     GroupName="WaipBottomNav"
-                                     IsChecked="{Binding IsDashboardTabActive, Mode=OneWay}"
-                                     Command="{Binding SelectDashboardTabCommand}">
-                            <StackPanel Spacing="3" HorizontalAlignment="Center">
-                                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconHome}" />
-                                <TextBlock Text="{Binding Loc[Nav.Dashboard]}" FontSize="11" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
+                            <!-- Adaptive Collapse/Expand Toggle (100% inside 0..64px when collapsed) -->
+                            <u:IconButton IsVisible="{Binding !IsNavCollapsed}"
+                                          Theme="{DynamicResource BorderlessIconButton}"
+                                          HorizontalAlignment="Stretch"
+                                          HorizontalContentAlignment="Left"
+                                          Margin="10,0"
+                                          Command="{Binding ToggleSidebarCommand}"
+                                          ToolTip.Tip="{Binding Loc[Nav.CollapseSidebar]}"
+                                          Content="{Binding Loc[Nav.CollapseSidebar]}">
+                                <u:IconButton.Icon>
+                                    <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconChevronLeft}" />
+                                </u:IconButton.Icon>
+                            </u:IconButton>
 
-                        <RadioButton Classes="WaipBottomTab"
-                                     GroupName="WaipBottomNav"
-                                     IsChecked="{Binding IsInspectorTabActive, Mode=OneWay}"
-                                     Command="{Binding SelectInspectorTabCommand}">
-                            <StackPanel Spacing="3" HorizontalAlignment="Center">
-                                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconInspector}" />
-                                <TextBlock Text="{Binding Loc[Nav.Inspector]}" FontSize="11" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
+                            <u:IconButton IsVisible="{Binding IsNavCollapsed}"
+                                          Theme="{DynamicResource BorderlessIconButton}"
+                                          Width="40"
+                                          Height="40"
+                                          HorizontalAlignment="Center"
+                                          Command="{Binding ToggleSidebarCommand}"
+                                          ToolTip.Tip="{Binding Loc[Nav.ExpandSidebar]}">
+                                <u:IconButton.Icon>
+                                    <PathIcon Width="14" Height="14" Data="{StaticResource SemiIconChevronRight}" />
+                                </u:IconButton.Icon>
+                            </u:IconButton>
+                        </StackPanel>
+                    </u:NavMenu.Footer>
+                </u:NavMenu>
+            </Border>
 
-                        <RadioButton Classes="WaipBottomTab"
-                                     GroupName="WaipBottomNav"
-                                     IsChecked="{Binding IsRulesTabActive, Mode=OneWay}"
-                                     Command="{Binding SelectRulesTabCommand}">
-                            <StackPanel Spacing="3" HorizontalAlignment="Center">
-                                <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconGamepad}" />
-                                <TextBlock Text="{Binding Loc[Nav.Rules]}" FontSize="11" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
+            <!-- Mobile Bottom Navigation Bar (< 720dp) -->
+            <Border DockPanel.Dock="Bottom"
+                    IsVisible="{Binding IsCompactLayout}"
+                    Background="{DynamicResource SemiColorBackground1}"
+                    BorderBrush="{DynamicResource SemiColorBorder}"
+                    BorderThickness="0,1,0,0"
+                    Padding="6,4">
+                <UniformGrid Columns="4">
+                    <Button Classes="WaipBottomTab"
+                            Classes.Active="{Binding IsDashboardTabActive}"
+                            Command="{Binding SelectDashboardTabCommand}">
+                        <StackPanel Spacing="3" HorizontalAlignment="Center">
+                            <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconHome}" />
+                            <TextBlock Text="{Binding Loc[Nav.Dashboard]}" FontSize="11" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Button>
 
-                        <RadioButton Classes="WaipBottomTab"
-                                     GroupName="WaipBottomNav"
-                                     IsChecked="{Binding IsMoreTabActive, Mode=OneWay}"
-                                     Command="{Binding OpenMobileMoreDrawerCommand}">
-                            <StackPanel Spacing="3" HorizontalAlignment="Center">
-                                <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconMenu}" />
-                                <TextBlock Text="{Binding Loc[Nav.More]}" FontSize="11" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
-                    </UniformGrid>
-                </Border>
+                    <Button Classes="WaipBottomTab"
+                            Classes.Active="{Binding IsInspectorTabActive}"
+                            Command="{Binding SelectInspectorTabCommand}">
+                        <StackPanel Spacing="3" HorizontalAlignment="Center">
+                            <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconInspector}" />
+                            <TextBlock Text="{Binding Loc[Nav.Inspector]}" FontSize="11" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Button>
 
-                <!-- Active Page Host (Explicit switch routing in code-behind, ZERO reflection) -->
-                <ContentControl x:Name="ActivePagePresenter" />
-            </DockPanel>
-        </Grid>
+                    <Button Classes="WaipBottomTab"
+                            Classes.Active="{Binding IsRulesTabActive}"
+                            Command="{Binding SelectRulesTabCommand}">
+                        <StackPanel Spacing="3" HorizontalAlignment="Center">
+                            <PathIcon Width="18" Height="18" Data="{StaticResource WaipIconGamepad}" />
+                            <TextBlock Text="{Binding Loc[Nav.Rules]}" FontSize="11" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Button>
 
-        <!-- Embedded Detach-Safe OverlayDialogHost for Modals & Drawers -->
+                    <Button Classes="WaipBottomTab"
+                            Classes.Active="{Binding IsMoreTabActive}"
+                            Command="{Binding OpenMobileMoreDrawerCommand}">
+                        <StackPanel Spacing="3" HorizontalAlignment="Center">
+                            <PathIcon Width="18" Height="18" Data="{StaticResource SemiIconMenu}" />
+                            <TextBlock Text="{Binding Loc[Nav.More]}" FontSize="11" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Button>
+                </UniformGrid>
+            </Border>
+
+            <!-- Active Page Host (Explicit switch routing in code-behind, ZERO reflection) -->
+            <ContentControl x:Name="ActivePagePresenter" />
+        </DockPanel>
+
+        <!-- Embedded Detach-Safe OverlayDialogHost inside SafeAreaPadding for Modals & Drawers -->
         <u:OverlayDialogHost HostId="WaipMainHost" />
-    </Panel>
+    </Grid>
 </UserControl>

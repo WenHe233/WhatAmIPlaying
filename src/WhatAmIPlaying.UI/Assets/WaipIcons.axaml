@@ -1,61 +1,62 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!--
-        Domain-specific MIT vector icons (24x24 viewBox) supplementing Semi.Avalonia's 507 built-in SemiIcons.
+        Domain-specific MIT filled vector icons (24x24 viewBox) supplementing Semi.Avalonia's 507 built-in SemiIcons.
+        Every geometry below is a closed, filled StreamGeometry (zero 1D stroke-only paths) for crisp PathIcon rendering.
         Zero external font files, zero JSON parsing, 100% NativeAOT-compiled StreamGeometry.
     -->
 
-    <!-- Gamepad / Non-Steam Game -->
-    <StreamGeometry x:Key="WaipIconGamepad">M6 11h4M8 9v4M15 12h.01M18 10h.01M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z</StreamGeometry>
+    <!-- Gamepad / Non-Steam Game (filled silhouette with D-pad & ABXY cutouts) -->
+    <StreamGeometry x:Key="WaipIconGamepad">M6.5 6C4.2 6 2.3 7.7 2.05 10L1.1 16.5C0.85 18.2 2.15 19.7 3.85 19.7C5 19.7 6.05 19.1 6.65 18.1L8.1 15.8H15.9L17.35 18.1C17.95 19.1 19 19.7 20.15 19.7C21.85 19.7 23.15 18.2 22.9 16.5L21.95 10C21.7 7.7 19.8 6 17.5 6H6.5ZM7.2 8.8H8.8V10.4H10.4V12H8.8V13.6H7.2V12H5.6V10.4H7.2V8.8ZM15.5 11.5A1.2 1.2 0 1 1 15.5 13.9A1.2 1.2 0 1 1 15.5 11.5ZM18.2 9.2A1.2 1.2 0 1 1 18.2 11.6A1.2 1.2 0 1 1 18.2 9.2Z</StreamGeometry>
 
-    <!-- Invisible Ghost (Steam Persona Invisible protection) -->
-    <StreamGeometry x:Key="WaipIconGhost">M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z</StreamGeometry>
+    <!-- Invisible Ghost (filled ghost silhouette with crisp eye cutouts) -->
+    <StreamGeometry x:Key="WaipIconGhost">M12 2C7.58 2 4 5.58 4 10V21.2C4 21.85 4.74 22.22 5.26 21.83L7.8 19.9L10.2 21.7C10.56 21.97 11.04 21.97 11.4 21.7L12 21.25L12.6 21.7C12.96 21.97 13.44 21.97 13.8 21.7L16.2 19.9L18.74 21.83C19.26 22.22 20 21.85 20 21.2V10C20 5.58 16.42 2 12 2ZM9 9.5A1.5 1.5 0 1 1 9 12.5A1.5 1.5 0 1 1 9 9.5ZM15 9.5A1.5 1.5 0 1 1 15 12.5A1.5 1.5 0 1 1 15 9.5Z</StreamGeometry>
 
-    <!-- Audio Wave / Live Music Sync -->
-    <StreamGeometry x:Key="WaipIconAudioWave">M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3</StreamGeometry>
+    <!-- Audio Wave / Live Music Sync (5 filled rounded equalizer bars) -->
+    <StreamGeometry x:Key="WaipIconAudioWave">M3.2 9C2.54 9 2 9.54 2 10.2V13.8C2 14.46 2.54 15 3.2 15C3.86 15 4.4 14.46 4.4 13.8V10.2C4.4 9.54 3.86 9 3.2 9ZM7.6 5C6.94 5 6.4 5.54 6.4 6.2V17.8C6.4 18.46 6.94 19 7.6 19C8.26 19 8.8 18.46 8.8 17.8V6.2C8.8 5.54 8.26 5 7.6 5ZM12 2C11.34 2 10.8 2.54 10.8 3.2V20.8C10.8 21.46 11.34 22 12 22C12.66 22 13.2 21.46 13.2 20.8V3.2C13.2 2.54 12.66 2 12 2ZM16.4 6C15.74 6 15.2 6.54 15.2 7.2V16.8C15.2 17.46 15.74 18 16.4 18C17.06 18 17.6 17.46 17.6 16.8V7.2C17.6 6.54 17.06 6 16.4 6ZM20.8 9C20.14 9 19.6 9.54 19.6 10.2V13.8C19.6 14.46 20.14 15 20.8 15C21.46 15 22 14.46 22 13.8V10.2C22 9.54 21.46 9 20.8 9Z</StreamGeometry>
 
-    <!-- Presence Radar / Broadcast Pulse -->
-    <StreamGeometry x:Key="WaipIconRadar">M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07M4.93 19.07a10 10 0 0 1 0-14.14M8.46 15.54a5 5 0 0 1 0-7.07M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z</StreamGeometry>
+    <!-- Presence Radar / Broadcast Pulse (filled core + 4 thick closed wave arcs) -->
+    <StreamGeometry x:Key="WaipIconRadar">M12 9.5A2.5 2.5 0 1 0 12 14.5A2.5 2.5 0 1 0 12 9.5ZM8.46 7.05A7 7 0 0 0 8.46 16.95L9.88 15.54A5 5 0 0 1 9.88 8.46L8.46 7.05ZM15.54 7.05L14.12 8.46A5 5 0 0 1 14.12 15.54L15.54 16.95A7 7 0 0 0 15.54 7.05ZM5.64 4.22A11 11 0 0 0 5.64 19.78L7.05 18.36A9 9 0 0 1 7.05 5.64L5.64 4.22ZM18.36 4.22L16.95 5.64A9 9 0 0 1 16.95 18.36L18.36 19.78A11 11 0 0 0 18.36 4.22Z</StreamGeometry>
 
     <!-- Windows Platform Badge -->
     <StreamGeometry x:Key="WaipIconWindows">M3 5.5L10.5 4.4V11.5H3V5.5ZM11.5 4.25L21 3V11.5H11.5V4.25ZM3 12.5H10.5V19.6L3 18.5V12.5ZM11.5 12.5H21V21L11.5 19.75V12.5Z</StreamGeometry>
 
     <!-- Android Platform Badge -->
-    <StreamGeometry x:Key="WaipIconAndroid">M17.6 9.48l1.84-3.18a.5.5 0 1 0-.86-.5l-1.87 3.23A10.9 10.9 0 0 0 12 8c-1.7 0-3.3.37-4.71 1.03L5.42 5.8a.5.5 0 0 0-.86.5l1.84 3.18C4.07 10.78 2.4 13.15 2 16h20c-.4-2.85-2.07-5.22-4.4-6.52zM7.5 13.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm9 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z</StreamGeometry>
+    <StreamGeometry x:Key="WaipIconAndroid">M17.6 9.48L19.44 6.3A0.5 0.5 0 1 0 18.58 5.8L16.71 9.03A10.9 10.9 0 0 0 12 8C10.3 8 8.7 8.37 7.29 9.03L5.42 5.8A0.5 0.5 0 0 0 4.56 6.3L6.4 9.48C4.07 10.78 2.4 13.15 2 16H22C21.6 13.15 19.93 10.78 17.6 9.48ZM7.5 13.5A1 1 0 1 1 7.5 11.5A1 1 0 1 1 7.5 13.5ZM16.5 13.5A1 1 0 1 1 16.5 11.5A1 1 0 1 1 16.5 13.5Z</StreamGeometry>
 
-    <!-- Privacy Shield Lock -->
-    <StreamGeometry x:Key="WaipIconShieldLock">M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9.5 11v-1a2.5 2.5 0 0 1 5 0v1M9 11h6v5H9v-5z</StreamGeometry>
+    <!-- Privacy Shield Lock (filled shield with padlock cutout) -->
+    <StreamGeometry x:Key="WaipIconShieldLock">M12 2L4 5.2V11.3C4 16.55 7.41 21.35 12 22.8C16.59 21.35 20 16.55 20 11.3V5.2L12 2ZM15 11.2V15.5C15 16.05 14.55 16.5 14 16.5H10C9.45 16.5 9 16.05 9 15.5V11.2C9 10.65 9.45 10.2 10 10.2H10.2V9.3C10.2 8.3 11 7.5 12 7.5C13 7.5 13.8 8.3 13.8 9.3V10.2H14C14.55 10.2 15 10.65 15 11.2ZM11.3 10.2H12.7V9.3C12.7 8.91 12.39 8.6 12 8.6C11.61 8.6 11.3 8.91 11.3 9.3V10.2Z</StreamGeometry>
 
-    <!-- Cloud Sync / WebDAV -->
-    <StreamGeometry x:Key="WaipIconCloudSync">M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9zM12 12v5M9.5 14.5L12 12l2.5 2.5</StreamGeometry>
+    <!-- Cloud Sync / WebDAV (filled cloud with sync arrow cutout) -->
+    <StreamGeometry x:Key="WaipIconCloudSync">M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.99 5.99 0 0 0 0 14A6 6 0 0 0 6 20H19A5 5 0 0 0 19.35 10.04ZM13 13V17H11V13H8.5L12 9.5L15.5 13H13Z</StreamGeometry>
 
-    <!-- GitHub Gist / Code Snippet -->
-    <StreamGeometry x:Key="WaipIconGist">M16 18l6-6-6-6M8 6l-6 6 6 6M14 4l-4 16</StreamGeometry>
+    <!-- GitHub Gist / Code Snippet (filled code brackets + slash) -->
+    <StreamGeometry x:Key="WaipIconGist">M8.7 16.6L4.1 12L8.7 7.4L7.3 6L1.3 12L7.3 18L8.7 16.6ZM15.3 16.6L19.9 12L15.3 7.4L16.7 6L22.7 12L16.7 18L15.3 16.6ZM10.9 19.5L14.5 4.8L12.6 4.3L9 19L10.9 19.5Z</StreamGeometry>
 
-    <!-- Live Match Inspector -->
-    <StreamGeometry x:Key="WaipIconInspector">M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.35-4.35M7.5 11h2l1-2.5 1.5 5 1-2.5h1.5</StreamGeometry>
+    <!-- Live Match Inspector (filled magnifying lens ring + handle + inner target dot) -->
+    <StreamGeometry x:Key="WaipIconInspector">M10.5 3A7.5 7.5 0 1 0 15.1 16.42L19.59 20.91C20 21.32 20.66 21.32 21.07 20.91C21.48 20.5 21.48 19.84 21.07 19.43L16.58 14.94A7.5 7.5 0 0 0 10.5 3ZM10.5 5.2A5.3 5.3 0 1 1 10.5 15.8A5.3 5.3 0 1 1 10.5 5.2ZM10.5 7.6A2.9 2.9 0 1 0 10.5 13.4A2.9 2.9 0 1 0 10.5 7.6Z</StreamGeometry>
 
     <!-- Launcher Filter / Exclude -->
-    <StreamGeometry x:Key="WaipIconFilterOff">M22 3H2l8 9.46V19l4 2v-8.54L22 3z</StreamGeometry>
+    <StreamGeometry x:Key="WaipIconFilterOff">M22 3H2L10 12.46V19L14 21V12.46L22 3Z</StreamGeometry>
 
-    <!-- Battery / OEM Keep-Alive Health -->
-    <StreamGeometry x:Key="WaipIconBatteryHeart">M17 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zM22 11v2M10.5 14.5l-2.1-2.1a1.4 1.4 0 0 1 2-2l.1.1.1-.1a1.4 1.4 0 0 1 2 2l-2.1 2.1z</StreamGeometry>
+    <!-- Battery / OEM Keep-Alive Health (filled battery + cap + heart cutout) -->
+    <StreamGeometry x:Key="WaipIconBatteryHeart">M4 6C2.9 6 2 6.9 2 8V16C2 17.1 2.9 18 4 18H17C18.1 18 19 17.1 19 16V14.5H20.8C21.46 14.5 22 13.96 22 13.3V10.7C22 10.04 21.46 9.5 20.8 9.5H19V8C19 6.9 18.1 6 17 6H4ZM10.5 15.3L7.55 12.45C6.75 11.68 6.75 10.42 7.55 9.65C8.32 8.9 9.55 8.93 10.29 9.72L10.5 9.95L10.71 9.72C11.45 8.93 12.68 8.9 13.45 9.65C14.25 10.42 14.25 11.68 13.45 12.45L10.5 15.3Z</StreamGeometry>
 
-    <!-- QR Scan Frame -->
-    <StreamGeometry x:Key="WaipIconQrFrame">M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 7h3v3H7zM14 7h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z</StreamGeometry>
+    <!-- QR Scan Frame (filled corner brackets + finder blocks) -->
+    <StreamGeometry x:Key="WaipIconQrFrame">M3 3H9V5H5V9H3V3ZM15 3H21V9H19V5H15V3ZM3 15H5V19H9V21H3V15ZM19 15H21V21H15V19H19V15ZM7 7H11V11H7V7ZM13 7H17V11H13V7ZM7 13H11V17H7V13ZM13 13H15V15H13V13ZM15 15H17V17H15V15Z</StreamGeometry>
 
-    <!-- Steam Guard 2FA Key -->
-    <StreamGeometry x:Key="WaipIconGuardKey">M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01</StreamGeometry>
+    <!-- Steam Guard 2FA Key (filled shield with keyhole cutout) -->
+    <StreamGeometry x:Key="WaipIconGuardKey">M12 2L4 5.2V11.3C4 16.55 7.41 21.35 12 22.8C16.59 21.35 20 16.55 20 11.3V5.2L12 2ZM12 7.5A2.3 2.3 0 0 1 13.2 11.76L13.7 16H10.3L10.8 11.76A2.3 2.3 0 0 1 12 7.5Z</StreamGeometry>
 
-    <!-- Backup History Restore -->
-    <StreamGeometry x:Key="WaipIconBackupRestore">M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2</StreamGeometry>
+    <!-- Backup History Restore (filled clock + counter-clockwise arrow) -->
+    <StreamGeometry x:Key="WaipIconBackupRestore">M13 3A9 9 0 0 0 4 12H1L4.89 15.89L4.96 16.03L9 12H6A7 7 0 1 1 8.06 16.94L6.64 18.36A9 9 0 1 0 13 3ZM12 8V13L16.28 15.54L17 14.33L13.5 12.25V8H12Z</StreamGeometry>
 
-    <!-- Regex Pattern -->
-    <StreamGeometry x:Key="WaipIconRegex">M5 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM17 3v10M12.67 5.5l8.66 5M12.67 10.5l8.66-5</StreamGeometry>
+    <!-- Regex Pattern (filled dot + solid 6-point asterisk) -->
+    <StreamGeometry x:Key="WaipIconRegex">M5 15.5A2.5 2.5 0 1 0 5 20.5A2.5 2.5 0 1 0 5 15.5ZM14.5 3H16.9V7.5L20.8 5.25L22 7.33L18.1 9.58L22 11.83L20.8 13.91L16.9 11.66V16.16H14.5V11.66L10.6 13.91L9.4 11.83L13.3 9.58L9.4 7.33L10.6 5.25L14.5 7.5V3Z</StreamGeometry>
 
     <!-- Filled Checkmark (for Stepper completed indicator) -->
-    <StreamGeometry x:Key="WaipIconCheck">M9.55 17.65L4.2 12.3l1.42-1.42 3.93 3.93 8.83-8.83 1.42 1.42z</StreamGeometry>
+    <StreamGeometry x:Key="WaipIconCheck">M9.55 17.65L4.2 12.3L5.62 10.88L9.55 14.81L18.38 5.98L19.8 7.4L9.55 17.65Z</StreamGeometry>
 
     <!-- Filled Alert Triangle (for QR error / warning states) -->
-    <StreamGeometry x:Key="WaipIconAlert">M12 2L1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z</StreamGeometry>
+    <StreamGeometry x:Key="WaipIconAlert">M12 2L1 21H23L12 2ZM13 17H11V15H13V17ZM13 13H11V9H13V13Z</StreamGeometry>
 </ResourceDictionary>
