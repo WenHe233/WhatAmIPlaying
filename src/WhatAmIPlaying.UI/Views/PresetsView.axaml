@@ -25,7 +25,7 @@
             </Grid>
         </Border>
 
-        <!-- Sticky Search & Filter Bar -->
+        <!-- Sticky Search, Filter & Category Master Switch Bar -->
         <Border Grid.Row="1" Margin="20,14,20,8" MaxWidth="960" HorizontalAlignment="Stretch" Theme="{StaticResource CardBorder}" Padding="14">
             <StackPanel Spacing="10">
                 <TextBox Classes="ClearButton"
@@ -40,6 +40,11 @@
                                  IsChecked="{Binding IsCategoryAll, Mode=OneWay}"
                                  Command="{Binding FilterCategoryAllCommand}"
                                  Content="{Binding Loc[Presets.Category.All]}" />
+                    <RadioButton Theme="{StaticResource ButtonRadioButton}"
+                                 GroupName="WaipPresetCategory"
+                                 IsChecked="{Binding IsCategoryAnimeGame, Mode=OneWay}"
+                                 Command="{Binding FilterCategoryAnimeGameCommand}"
+                                 Content="{Binding Loc[Presets.Category.AnimeGame]}" />
                     <RadioButton Theme="{StaticResource ButtonRadioButton}"
                                  GroupName="WaipPresetCategory"
                                  IsChecked="{Binding IsCategoryGame, Mode=OneWay}"
@@ -74,10 +79,101 @@
                     <TabStripItem Content="{Binding Loc[Common.Windows]}" />
                     <TabStripItem Content="{Binding Loc[Common.Android]}" />
                 </TabStrip>
+
+                <!-- All-Categories View: Compact Collapsed Category Master Switches Expander -->
+                <Expander Theme="{StaticResource CardExpander}"
+                          IsExpanded="False"
+                          IsVisible="{Binding IsCategoryAll}">
+                    <Expander.Header>
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="4">
+                            <TextBlock Text="{Binding Loc[Presets.CategorySwitchesTitle]}"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap" />
+                            <Label Theme="{StaticResource TagLabel}"
+                                   Classes.Green="{Binding !HasDisabledCategories}"
+                                   Classes.Amber="{Binding HasDisabledCategories}"
+                                   VerticalAlignment="Center"
+                                   Content="{Binding CategorySwitchesSummaryText}" />
+                        </WrapPanel>
+                    </Expander.Header>
+                    <ScrollViewer MaxHeight="132"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="6" Margin="0,6,0,2">
+                            <TextBlock Text="{Binding Loc[Presets.CategorySwitchesSubtitle]}"
+                                       Classes="WaipCaption" />
+                            <ItemsControl ItemsSource="{Binding CategorySwitches}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:PresetCategorySwitchViewModel">
+                                        <Border Classes="WaipSubtleCard" Padding="8,4">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Button Theme="{DynamicResource BorderlessButton}"
+                                                        Padding="4,2"
+                                                        VerticalAlignment="Center"
+                                                        Command="{Binding SelectCategoryCommand}"
+                                                        Content="{Binding CategoryLabel}" />
+                                                <Label Theme="{StaticResource TagLabel}"
+                                                       Classes.Green="{Binding IsEnabled}"
+                                                       Classes.Amber="{Binding IsDisabled}"
+                                                       VerticalAlignment="Center"
+                                                       Content="{Binding CountBadgeText}" />
+                                                <ToggleSwitch VerticalAlignment="Center"
+                                                              IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Expander>
+
+                <!-- Specific-Category View: Immediate Single-Category Master Switch & Disabled Banner -->
+                <StackPanel Spacing="8" IsVisible="{Binding HasActiveCategoryFilter}">
+                    <Border Classes="WaipSubtleCard" Padding="12,8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding SelectedCategoryMasterToggleText}"
+                                           FontWeight="SemiBold"
+                                           TextWrapping="Wrap"
+                                           VerticalAlignment="Center" />
+                                <Label Theme="{StaticResource TagLabel}"
+                                       Classes.Green="{Binding !IsSelectedCategoryDisabled}"
+                                       Classes.Amber="{Binding IsSelectedCategoryDisabled}"
+                                       VerticalAlignment="Center"
+                                       Content="{Binding SelectedCategoryCountBadgeText}" />
+                            </WrapPanel>
+                            <ToggleSwitch Grid.Column="1"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedCategoryIsEnabled, Mode=TwoWay}" />
+                        </Grid>
+                    </Border>
+
+                    <u:Banner IsVisible="{Binding IsSelectedCategoryDisabled}"
+                              Classes="Bordered"
+                              Type="Warning"
+                              CanClose="False">
+                        <u:Banner.Header>
+                            <TextBlock Text="{Binding Loc[Presets.CategoryDisabledBadge]}"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap" />
+                        </u:Banner.Header>
+                        <u:Banner.Content>
+                            <TextBlock Text="{Binding SelectedCategoryDisabledBannerText}"
+                                       TextWrapping="Wrap" />
+                        </u:Banner.Content>
+                    </u:Banner>
+                </StackPanel>
             </StackPanel>
         </Border>
 
-        <!-- Virtualized 73-Item Preset Catalog ListBox (zero ScrollViewer.Padding clipping!) -->
+        <!-- Virtualized Preset Catalog ListBox (zero ScrollViewer.Padding clipping!) -->
         <u:LoadingContainer Grid.Row="2"
                             IsLoading="{Binding IsLoading}"
                             HorizontalContentAlignment="Stretch"
@@ -89,6 +185,7 @@
                         <Border MaxWidth="960"
                                 HorizontalAlignment="Stretch"
                                 Theme="{StaticResource CardBorder}"
+                                Opacity="{Binding CardOpacity}"
                                 Margin="20,4,20,8"
                                 Padding="14,12">
                             <StackPanel Spacing="8">
@@ -103,8 +200,13 @@
                                                    Classes="Grey"
                                                    Content="{Binding PlatformLabel}" />
                                             <Label Theme="{StaticResource TagLabel}"
-                                                   Classes="Blue"
+                                                   Classes.Purple="{Binding IsAnimeGameCategory}"
+                                                   Classes.Blue="{Binding !IsAnimeGameCategory}"
                                                    Content="{Binding CategoryLabel}" />
+                                            <Label IsVisible="{Binding IsCategoryDisabled}"
+                                                   Theme="{StaticResource TagLabel}"
+                                                   Classes="Amber"
+                                                   Content="{Binding Loc[Presets.CategoryDisabledBadge]}" />
                                             <Label IsVisible="{Binding IsDetectedOnDevice}"
                                                    Theme="{StaticResource TagLabel}"
                                                    Classes="Green"
@@ -120,6 +222,7 @@
 
                                     <ToggleSwitch Grid.Column="1"
                                                   VerticalAlignment="Center"
+                                                  IsEnabled="{Binding IsCategoryEnabled}"
                                                   IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
                                 </Grid>
 

@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using Irihi.Avalonia.Shared.Contracts;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
+using WhatAmIPlaying.Core.Rules;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 using WhatAmIPlaying.UI.Views;
@@ -81,6 +82,122 @@ public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogC
     private void Cancel() => Close();
 }
 
+public sealed partial class PresetCategorySwitchViewModel : ObservableObject, IDisposable
+{
+    private readonly Func<PresetCategorySwitchViewModel, bool, Task> _onToggle;
+    private readonly Action<string> _onSelectCategory;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
+
+    private bool _committedEnabled;
+    private bool _suppressToggleCallback;
+    private bool _locSubscribed;
+
+    public PresetCategorySwitchViewModel(
+        string categoryKey,
+        int totalCount,
+        int activeCount,
+        bool isEnabled,
+        Func<PresetCategorySwitchViewModel, bool, Task> onToggle,
+        Action<string> onSelectCategory)
+    {
+        CategoryKey = PresetCategories.Normalize(categoryKey);
+        _totalCount = totalCount;
+        _activeCount = activeCount;
+        _isEnabled = isEnabled;
+        _committedEnabled = isEnabled;
+        _onToggle = onToggle;
+        _onSelectCategory = onSelectCategory;
+
+        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(CategoryLabel));
+        AttachLocalization();
+    }
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
+
+    public LocalizationService Loc => LocalizationService.Current;
+    public string CategoryKey { get; }
+    public string CategoryLabel => Loc.GetCategoryLabel(CategoryKey);
+    public bool IsAnimeGameCategory => string.Equals(CategoryKey, PresetCategories.AnimeGame, StringComparison.OrdinalIgnoreCase);
+    internal bool CommittedEnabled => _committedEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CountBadgeText))]
+    private int _totalCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CountBadgeText))]
+    private int _activeCount;
+
+    public string CountBadgeText => $"{ActiveCount} / {TotalCount}";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDisabled))]
+    private bool _isEnabled;
+
+    public bool IsDisabled => !IsEnabled;
+
+    partial void OnIsEnabledChanged(bool value)
+    {
+        if (_suppressToggleCallback)
+            return;
+
+        if (value != _committedEnabled)
+            _ = _onToggle(this, value);
+    }
+
+    public void ApplyStateInPlace(bool isEnabled, int activeCount, int totalCount)
+    {
+        _committedEnabled = isEnabled;
+        TotalCount = totalCount;
+        ActiveCount = activeCount;
+
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = isEnabled;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
+    }
+
+    public void RevertEnabled(bool previousEnabled)
+    {
+        _committedEnabled = previousEnabled;
+        _suppressToggleCallback = true;
+        try
+        {
+            IsEnabled = previousEnabled;
+        }
+        finally
+        {
+            _suppressToggleCallback = false;
+        }
+    }
+
+    [RelayCommand]
+    private void SelectCategory() => _onSelectCategory(CategoryKey);
+}
+
 public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
 {
     private readonly Func<PresetItemViewModel, bool, Task> _onToggle;
@@ -97,6 +214,7 @@ public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
         RuleOverride? currentOverride,
         string broadcastLanguage,
         bool isDetectedOnDevice,
+        bool isCategoryEnabled,
         Func<PresetItemViewModel, bool, Task> onToggle,
         Func<PresetItemViewModel, Task> onCustomize,
         Func<PresetItemViewModel, Task> onReset)
@@ -105,6 +223,7 @@ public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
         _override = currentOverride;
         LocalizedDefaultName = preset.ResolveLocalizedName(broadcastLanguage);
         IsDetectedOnDevice = isDetectedOnDevice;
+        _isCategoryEnabled = isCategoryEnabled;
         _isEnabled = currentOverride?.Enabled ?? true;
         _onToggle = onToggle;
         _onCustomize = onCustomize;
@@ -155,8 +274,17 @@ public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
     };
     public string Category => Preset.Category;
     public string CategoryLabel => Loc.GetCategoryLabel(Preset.Category);
+    public bool IsAnimeGameCategory => string.Equals(Preset.Category, PresetCategories.AnimeGame, StringComparison.OrdinalIgnoreCase);
     public bool IsDetectedOnDevice { get; }
     public bool HasOverride => _override is not null;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCategoryDisabled))]
+    [NotifyPropertyChangedFor(nameof(CardOpacity))]
+    private bool _isCategoryEnabled;
+
+    public bool IsCategoryDisabled => !IsCategoryEnabled;
+    public double CardOpacity => IsCategoryEnabled ? 1.0 : 0.62;
 
     [ObservableProperty]
     private bool _isEnabled;
@@ -169,6 +297,14 @@ public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
         bool previous = _override?.Enabled ?? true;
         if (value != previous)
             _ = _onToggle(this, value);
+    }
+
+    public void ApplyCategoryEnabledInPlace(bool isCategoryEnabled)
+    {
+        if (IsCategoryEnabled == isCategoryEnabled)
+            return;
+
+        IsCategoryEnabled = isCategoryEnabled;
     }
 
     public void ApplyOverrideInPlace(RuleOverride? nextOverride)
@@ -233,7 +369,24 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
         _dialogService = dialogService;
         _isCompactViewport = isCompactViewport;
 
-        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(SelectedCategoryLabel));
+        foreach (string category in PresetCategories.OrderedAll)
+        {
+            CategorySwitches.Add(new PresetCategorySwitchViewModel(
+                categoryKey: category,
+                totalCount: 0,
+                activeCount: 0,
+                isEnabled: true,
+                onToggle: ToggleCategoryAsync,
+                onSelectCategory: SelectCategory));
+        }
+
+        _locChangedHandler = (_, _) =>
+        {
+            OnPropertyChanged(nameof(SelectedCategoryLabel));
+            OnPropertyChanged(nameof(CategorySwitchesSummaryText));
+            OnPropertyChanged(nameof(SelectedCategoryMasterToggleText));
+            OnPropertyChanged(nameof(SelectedCategoryDisabledBannerText));
+        };
         AttachLocalization();
     }
 
@@ -244,6 +397,9 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             LocalizationService.Current.PropertyChanged += _locChangedHandler;
             _locSubscribed = true;
         }
+
+        foreach (PresetCategorySwitchViewModel sw in CategorySwitches)
+            sw.AttachLocalization();
 
         foreach (PresetItemViewModel item in FilteredPresets)
             item.AttachLocalization();
@@ -257,6 +413,9 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             _locSubscribed = false;
         }
 
+        foreach (PresetCategorySwitchViewModel sw in CategorySwitches)
+            sw.DetachLocalization();
+
         foreach (PresetItemViewModel item in FilteredPresets)
             item.DetachLocalization();
     }
@@ -265,10 +424,12 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
     {
         DetachLocalization();
         ClearFilteredPresets();
+        ClearCategorySwitches();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
 
+    public ObservableCollection<PresetCategorySwitchViewModel> CategorySwitches { get; } = [];
     public ObservableCollection<PresetItemViewModel> FilteredPresets { get; } = [];
 
     [ObservableProperty] private string _searchText = string.Empty;
@@ -279,16 +440,48 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _visiblePresetCount;
 
     public bool IsCategoryAll => SelectedCategory == "all";
-    public bool IsCategoryGame => SelectedCategory == "game";
-    public bool IsCategoryEmulator => SelectedCategory == "emulator";
-    public bool IsCategoryCreative => SelectedCategory == "creative";
-    public bool IsCategoryDev => SelectedCategory == "dev";
+    public bool IsCategoryAnimeGame => SelectedCategory == PresetCategories.AnimeGame;
+    public bool IsCategoryGame => SelectedCategory == PresetCategories.Game;
+    public bool IsCategoryEmulator => SelectedCategory == PresetCategories.Emulator;
+    public bool IsCategoryCreative => SelectedCategory == PresetCategories.Creative;
+    public bool IsCategoryDev => SelectedCategory == PresetCategories.Dev;
 
     public bool IsPlatformAll => SelectedPlatformFilter == "all";
     public bool IsPlatformWindows => SelectedPlatformFilter == "windows";
     public bool IsPlatformAndroid => SelectedPlatformFilter == "android";
     public bool HasActiveCategoryFilter => SelectedCategory != "all";
     public string SelectedCategoryLabel => Loc.GetCategoryLabel(SelectedCategory);
+
+    public int TotalCategoryCount => CategorySwitches.Count;
+    public int EnabledCategoryCount => CategorySwitches.Count(sw => sw.IsEnabled);
+    public bool HasDisabledCategories => EnabledCategoryCount < TotalCategoryCount;
+    public string CategorySwitchesSummaryText => Loc.Format("Presets.CategorySwitchesSummary", EnabledCategoryCount, TotalCategoryCount);
+
+    public PresetCategorySwitchViewModel? SelectedCategorySwitch => HasActiveCategoryFilter
+        ? CategorySwitches.FirstOrDefault(sw => string.Equals(sw.CategoryKey, SelectedCategory, StringComparison.OrdinalIgnoreCase))
+        : null;
+
+    public string SelectedCategoryCountBadgeText => SelectedCategorySwitch?.CountBadgeText ?? string.Empty;
+
+    public bool SelectedCategoryIsEnabled
+    {
+        get => SelectedCategorySwitch?.IsEnabled ?? false;
+        set
+        {
+            if (SelectedCategorySwitch is { } sw && sw.IsEnabled != value)
+                sw.IsEnabled = value;
+        }
+    }
+
+    public bool IsSelectedCategoryDisabled => SelectedCategorySwitch is { IsEnabled: false };
+
+    public string SelectedCategoryMasterToggleText => HasActiveCategoryFilter
+        ? Loc.Format("Presets.CategoryMasterToggle", SelectedCategoryLabel)
+        : string.Empty;
+
+    public string SelectedCategoryDisabledBannerText => HasActiveCategoryFilter
+        ? Loc.Format("Presets.CategoryDisabledBanner", SelectedCategoryLabel)
+        : string.Empty;
 
     public int SelectedPlatformIndex
     {
@@ -311,12 +504,14 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
     partial void OnSelectedCategoryChanged(string value)
     {
         OnPropertyChanged(nameof(IsCategoryAll));
+        OnPropertyChanged(nameof(IsCategoryAnimeGame));
         OnPropertyChanged(nameof(IsCategoryGame));
         OnPropertyChanged(nameof(IsCategoryEmulator));
         OnPropertyChanged(nameof(IsCategoryCreative));
         OnPropertyChanged(nameof(IsCategoryDev));
         OnPropertyChanged(nameof(HasActiveCategoryFilter));
         OnPropertyChanged(nameof(SelectedCategoryLabel));
+        RaiseSelectedCategorySwitchChanged();
         RebuildList();
     }
 
@@ -342,6 +537,7 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             IReadOnlyList<SelectableApp> apps = await _controller.ListSelectableAppsAsync(ct);
             _detectedAppIds = new HashSet<string>(apps.Select(a => a.PlatformId), StringComparer.OrdinalIgnoreCase);
 
+            RefreshCategorySwitchesInPlace();
             RebuildList();
         }
         catch (OperationCanceledException)
@@ -358,14 +554,71 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand] private void FilterCategoryAll() => SelectedCategory = "all";
-    [RelayCommand] private void FilterCategoryGame() => SelectedCategory = "game";
-    [RelayCommand] private void FilterCategoryEmulator() => SelectedCategory = "emulator";
-    [RelayCommand] private void FilterCategoryCreative() => SelectedCategory = "creative";
-    [RelayCommand] private void FilterCategoryDev() => SelectedCategory = "dev";
+    [RelayCommand] private void FilterCategoryAnimeGame() => SelectedCategory = PresetCategories.AnimeGame;
+    [RelayCommand] private void FilterCategoryGame() => SelectedCategory = PresetCategories.Game;
+    [RelayCommand] private void FilterCategoryEmulator() => SelectedCategory = PresetCategories.Emulator;
+    [RelayCommand] private void FilterCategoryCreative() => SelectedCategory = PresetCategories.Creative;
+    [RelayCommand] private void FilterCategoryDev() => SelectedCategory = PresetCategories.Dev;
 
     [RelayCommand] private void FilterPlatformAll() => SelectedPlatformFilter = "all";
     [RelayCommand] private void FilterPlatformWindows() => SelectedPlatformFilter = "windows";
     [RelayCommand] private void FilterPlatformAndroid() => SelectedPlatformFilter = "android";
+
+    public async Task ToggleCategoryAsync(PresetCategorySwitchViewModel switchVm, bool enabled)
+    {
+        bool previousEnabled = switchVm.CommittedEnabled;
+        string normalizedCategory = PresetCategories.Normalize(switchVm.CategoryKey);
+        if (normalizedCategory.Length == 0)
+            return;
+
+        try
+        {
+            AppConfig config = _appConfig ?? await _controller.GetAppConfigAsync(CancellationToken.None);
+            var disabledSet = new HashSet<string>(
+                PresetCategories.NormalizeCategoryList(config.DisabledPresetCategories),
+                StringComparer.Ordinal);
+
+            if (enabled)
+                disabledSet.Remove(normalizedCategory);
+            else
+                disabledSet.Add(normalizedCategory);
+
+            IReadOnlyList<string> nextDisabled = PresetCategories.NormalizeCategoryList(disabledSet.ToList());
+            AppConfig updated = config with
+            {
+                DisabledPresetCategories = nextDisabled,
+                LastModifiedUtc = DateTimeOffset.UtcNow
+            };
+
+            await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
+            _appConfig = updated;
+
+            RefreshCategorySwitchesInPlace();
+            foreach (PresetItemViewModel item in FilteredPresets)
+            {
+                if (string.Equals(PresetCategories.Normalize(item.Category), normalizedCategory, StringComparison.Ordinal))
+                    item.ApplyCategoryEnabledInPlace(enabled);
+            }
+
+            string label = switchVm.CategoryLabel;
+            if (enabled)
+                _toastService.ShowSuccess(Loc.Format("Presets.CategoryToggledOn", label));
+            else
+                _toastService.ShowInfo(Loc.Format("Presets.CategoryToggledOff", label));
+        }
+        catch (Exception ex)
+        {
+            switchVm.RevertEnabled(previousEnabled);
+            RaiseCategorySwitchSummaryChanged();
+            _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+    }
+
+    private void SelectCategory(string categoryKey)
+    {
+        string normalized = PresetCategories.Normalize(categoryKey);
+        SelectedCategory = PresetCategories.IsKnown(normalized) ? normalized : "all";
+    }
 
     private async Task TogglePresetAsync(PresetItemViewModel item, bool enabled)
     {
@@ -406,6 +659,7 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
             _appConfig = updated;
             item.ApplyOverrideInPlace(null);
+            RefreshCategorySwitchesInPlace();
             _toastService.ShowInfo(Loc["Presets.ResetOverride"]);
         }
         catch (Exception ex)
@@ -447,6 +701,7 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             else
                 RebuildList();
 
+            RefreshCategorySwitchesInPlace();
             _toastService.ShowSuccess(Loc["Common.Saved"]);
             return true;
         }
@@ -455,6 +710,67 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
             _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
             return false;
         }
+    }
+
+    private void RefreshCategorySwitchesInPlace()
+    {
+        var overrideEnabled = new Dictionary<string, bool>(StringComparer.Ordinal);
+        if (_appConfig is not null)
+        {
+            foreach (RuleOverride ov in _appConfig.PresetOverrides)
+                overrideEnabled[ov.PresetId] = ov.Enabled ?? true;
+        }
+
+        var totals = new Dictionary<string, int>(StringComparer.Ordinal);
+        var enabledCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (PresetRule preset in _allPresets)
+        {
+            string cat = PresetCategories.Normalize(preset.Category);
+            if (cat.Length == 0)
+                continue;
+
+            totals[cat] = totals.GetValueOrDefault(cat, 0) + 1;
+            bool isPresetEnabled = !overrideEnabled.TryGetValue(preset.PresetId, out bool ovEnabled) || ovEnabled;
+            if (isPresetEnabled)
+                enabledCounts[cat] = enabledCounts.GetValueOrDefault(cat, 0) + 1;
+        }
+
+        foreach (PresetCategorySwitchViewModel sw in CategorySwitches)
+        {
+            bool categoryEnabled = _appConfig is null || !_appConfig.IsPresetCategoryDisabled(sw.CategoryKey);
+            int total = totals.GetValueOrDefault(sw.CategoryKey, 0);
+            int active = categoryEnabled ? enabledCounts.GetValueOrDefault(sw.CategoryKey, 0) : 0;
+            sw.ApplyStateInPlace(categoryEnabled, active, total);
+        }
+
+        RaiseCategorySwitchSummaryChanged();
+    }
+
+    private void RaiseCategorySwitchSummaryChanged()
+    {
+        OnPropertyChanged(nameof(EnabledCategoryCount));
+        OnPropertyChanged(nameof(TotalCategoryCount));
+        OnPropertyChanged(nameof(CategorySwitchesSummaryText));
+        OnPropertyChanged(nameof(HasDisabledCategories));
+        RaiseSelectedCategorySwitchChanged();
+    }
+
+    private void RaiseSelectedCategorySwitchChanged()
+    {
+        OnPropertyChanged(nameof(SelectedCategorySwitch));
+        OnPropertyChanged(nameof(SelectedCategoryCountBadgeText));
+        OnPropertyChanged(nameof(SelectedCategoryIsEnabled));
+        OnPropertyChanged(nameof(IsSelectedCategoryDisabled));
+        OnPropertyChanged(nameof(SelectedCategoryMasterToggleText));
+        OnPropertyChanged(nameof(SelectedCategoryDisabledBannerText));
+    }
+
+    private void ClearCategorySwitches()
+    {
+        foreach (PresetCategorySwitchViewModel sw in CategorySwitches)
+            sw.Dispose();
+        CategorySwitches.Clear();
     }
 
     private void ClearFilteredPresets()
@@ -506,14 +822,21 @@ public sealed partial class PresetsViewModel : ObservableObject, IDisposable
                     continue;
             }
 
-            FilteredPresets.Add(new PresetItemViewModel(
+            bool isCategoryEnabled = _appConfig is null || !_appConfig.IsPresetCategoryDisabled(preset.Category);
+            var itemVm = new PresetItemViewModel(
                 preset,
                 ov,
                 lang,
                 _detectedAppIds.Contains(preset.TargetPlatformId),
+                isCategoryEnabled,
                 TogglePresetAsync,
                 CustomizePresetAsync,
-                ResetPresetOverrideAsync));
+                ResetPresetOverrideAsync);
+
+            if (!_locSubscribed)
+                itemVm.DetachLocalization();
+
+            FilteredPresets.Add(itemVm);
         }
 
         VisiblePresetCount = FilteredPresets.Count;

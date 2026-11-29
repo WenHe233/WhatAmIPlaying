@@ -52,14 +52,18 @@ public sealed class LocalizationService : ObservableObject
     }
 
     public string GetCategoryLabel(string? category) =>
-        category?.Trim().ToLowerInvariant() switch
+        Core.Rules.PresetCategories.Normalize(category) switch
         {
-            "game" => Get("Presets.Category.Game"),
-            "emulator" => Get("Presets.Category.Emulator"),
-            "creative" => Get("Presets.Category.Creative"),
-            "dev" => Get("Presets.Category.Dev"),
+            Core.Rules.PresetCategories.AnimeGame => Get("Presets.Category.AnimeGame"),
+            Core.Rules.PresetCategories.Game => Get("Presets.Category.Game"),
+            Core.Rules.PresetCategories.Emulator => Get("Presets.Category.Emulator"),
+            Core.Rules.PresetCategories.Creative => Get("Presets.Category.Creative"),
+            Core.Rules.PresetCategories.Dev => Get("Presets.Category.Dev"),
             _ => Get("Presets.Category.All")
         };
+
+    internal static IReadOnlyDictionary<string, string> ZhCnTable => ZhCn;
+    internal static IReadOnlyDictionary<string, string> EnUsTable => EnUs;
 
     public string GetPriorityTierLabel(Core.Domain.PriorityTier tier) => tier switch
     {
@@ -418,13 +422,22 @@ public sealed class LocalizationService : ObservableObject
         ["Rules.RegexTimeout"] = "正则匹配超时（超过 {0:F0}ms 限制）",
 
         // Presets
-        ["Presets.Title"] = "内置预设规则库（73 项）",
-        ["Presets.Subtitle"] = "覆盖主流国服/国际服 PC 与手游、模拟器、创作与开发工具；所有修改均为非破坏式覆写，随时可一键还原。",
+        ["Presets.Title"] = "内置预设规则库",
+        ["Presets.Subtitle"] = "覆盖二次元游戏、主流国服/国际服 PC 与手游、模拟器、创作与开发工具；支持按分类整体开关与非破坏式单条覆写，随时可一键还原。",
         ["Presets.Category.All"] = "全部分类",
+        ["Presets.Category.AnimeGame"] = "二次元游戏",
         ["Presets.Category.Game"] = "游戏",
         ["Presets.Category.Emulator"] = "模拟器",
         ["Presets.Category.Creative"] = "创作设计",
         ["Presets.Category.Dev"] = "开发工具",
+        ["Presets.CategorySwitchesTitle"] = "按分类整体开关",
+        ["Presets.CategorySwitchesSummary"] = "{0} / {1} 个分类已开启",
+        ["Presets.CategorySwitchesSubtitle"] = "关闭分类会暂停该分类下全部内置预设，保留单条自定义覆写且不影响自定义规则。",
+        ["Presets.CategoryMasterToggle"] = "启用「{0}」分类全部预设",
+        ["Presets.CategoryDisabledBadge"] = "分类已关闭",
+        ["Presets.CategoryDisabledBanner"] = "「{0}」分类已整体关闭，下方预设当前不会生效；重新开启分类后自动恢复单条设置。",
+        ["Presets.CategoryToggledOn"] = "已开启「{0}」分类全部预设",
+        ["Presets.CategoryToggledOff"] = "已关闭「{0}」分类全部预设",
         ["Presets.InstalledBadge"] = "已检测",
         ["Presets.OverriddenBadge"] = "已自定义",
         ["Presets.Customize"] = "自定义覆写",
@@ -711,7 +724,7 @@ public sealed class LocalizationService : ObservableObject
         ["Onboarding.Auth.PasteEmpty"] = "No valid 5-character code found on clipboard.",
         ["Onboarding.Auth.AndroidCodeHint"] = "Submits automatically at 5 characters, or paste directly from your authenticator/email.",
         ["Onboarding.Auth.SignedInAs"] = "Signed in as {0}",
-        ["Onboarding.Step2.Empty"] = "No running preset games detected right now. You can browse all 73 presets anytime in the Preset Catalog.",
+        ["Onboarding.Step2.Empty"] = "No running preset games detected right now. You can browse all presets anytime in the Preset Catalog.",
         ["Onboarding.Step2.DetectedCount"] = "Detected {0} matching presets on this device (uncheck any you want to skip):",
         ["Onboarding.Step3.WinAutoStart"] = "Start minimized on Windows sign-in (~15–25 MB headless tray daemon)",
         ["Onboarding.Step3.AndroidUsageTitle"] = "Usage Access (Required)",
@@ -890,13 +903,22 @@ public sealed class LocalizationService : ObservableObject
         ["Rules.RegexTimeout"] = "Regex match timed out ({0:F0}ms limit)",
 
         // Presets
-        ["Presets.Title"] = "Built-In Preset Catalog (73)",
-        ["Presets.Subtitle"] = "Curated PC & mobile games, emulators, creative apps, and dev tools. Non-destructive overrides can be reset anytime.",
+        ["Presets.Title"] = "Built-In Preset Catalog",
+        ["Presets.Subtitle"] = "Curated anime games, PC & mobile titles, emulators, creative apps, and dev tools. Toggle whole categories or customize per-preset overrides anytime.",
         ["Presets.Category.All"] = "All",
+        ["Presets.Category.AnimeGame"] = "Anime Games",
         ["Presets.Category.Game"] = "Games",
         ["Presets.Category.Emulator"] = "Emulators",
         ["Presets.Category.Creative"] = "Creative",
         ["Presets.Category.Dev"] = "Dev Tools",
+        ["Presets.CategorySwitchesTitle"] = "Category Master Switches",
+        ["Presets.CategorySwitchesSummary"] = "{0} / {1} categories active",
+        ["Presets.CategorySwitchesSubtitle"] = "Turning off a category pauses all built-in presets in it while keeping per-preset overrides and custom rules intact.",
+        ["Presets.CategoryMasterToggle"] = "Enable all \"{0}\" presets",
+        ["Presets.CategoryDisabledBadge"] = "Category Off",
+        ["Presets.CategoryDisabledBanner"] = "The \"{0}\" category is turned off. Re-enable it anytime to restore your saved per-preset settings.",
+        ["Presets.CategoryToggledOn"] = "Enabled all \"{0}\" presets",
+        ["Presets.CategoryToggledOff"] = "Disabled all \"{0}\" presets",
         ["Presets.InstalledBadge"] = "Detected",
         ["Presets.OverriddenBadge"] = "Customized",
         ["Presets.Customize"] = "Customize",

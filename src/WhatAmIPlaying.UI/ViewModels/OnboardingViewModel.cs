@@ -10,6 +10,7 @@ using Ursa.Controls;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
 using WhatAmIPlaying.Core.Ports;
+using WhatAmIPlaying.Core.Rules;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 
@@ -32,6 +33,7 @@ public sealed partial class DetectedPresetItemViewModel : ObservableObject, IDis
     public string TargetPlatformId => Preset.TargetPlatformId;
     public string Category => Preset.Category;
     public string CategoryLabel => LocalizationService.Current.GetCategoryLabel(Preset.Category);
+    public bool IsAnimeGameCategory => string.Equals(Preset.Category, PresetCategories.AnimeGame, StringComparison.OrdinalIgnoreCase);
 
     [ObservableProperty]
     private bool _isSelected;
@@ -932,7 +934,8 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDisposable
 
                 if (appIds.Contains(preset.TargetPlatformId))
                 {
-                    bool enabled = !overrideDisabled.Contains(preset.PresetId);
+                    bool enabled = !_appConfig.IsPresetCategoryDisabled(preset.Category)
+                                   && !overrideDisabled.Contains(preset.PresetId);
                     DetectedPresets.Add(new DetectedPresetItemViewModel(
                         preset,
                         preset.ResolveLocalizedName(lang),
@@ -963,26 +966,56 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDisposable
             foreach (RuleOverride ov in config.PresetOverrides)
                 map[ov.PresetId] = ov;
 
+            var disabledCategories = new HashSet<string>(
+                PresetCategories.NormalizeCategoryList(config.DisabledPresetCategories),
+                StringComparer.Ordinal);
+
+            // If user explicitly checked an installed game belonging to a disabled category, re-enable that category
+            // so their selection actually takes effect instead of being silently ignored.
+            foreach (DetectedPresetItemViewModel item in DetectedPresets)
+            {
+                if (item.IsSelected)
+                {
+                    string cat = PresetCategories.Normalize(item.Preset.Category);
+                    if (cat.Length > 0)
+                        disabledCategories.Remove(cat);
+                }
+            }
+
             DateTimeOffset now = DateTimeOffset.UtcNow;
             foreach (DetectedPresetItemViewModel item in DetectedPresets)
             {
-                if (map.TryGetValue(item.Preset.PresetId, out RuleOverride? existing))
+                string cat = PresetCategories.Normalize(item.Preset.Category);
+                bool categoryRemainsDisabled = cat.Length > 0 && disabledCategories.Contains(cat);
+
+                if (item.IsSelected)
                 {
-                    RuleOverride next = existing with { Enabled = item.IsSelected, UpdatedAtUtc = now };
-                    if (next.Enabled != false && string.IsNullOrWhiteSpace(next.DisplayTemplateOverride) && next.TrackingModeOverride is null)
-                        map.Remove(item.Preset.PresetId);
-                    else
-                        map[item.Preset.PresetId] = next;
+                    if (map.TryGetValue(item.Preset.PresetId, out RuleOverride? existing))
+                    {
+                        RuleOverride next = existing with { Enabled = true, UpdatedAtUtc = now };
+                        if (string.IsNullOrWhiteSpace(next.DisplayTemplateOverride) && next.TrackingModeOverride is null)
+                            map.Remove(item.Preset.PresetId);
+                        else
+                            map[item.Preset.PresetId] = next;
+                    }
                 }
-                else if (!item.IsSelected)
+                else if (!categoryRemainsDisabled)
                 {
-                    map[item.Preset.PresetId] = new RuleOverride(item.Preset.PresetId, false, null, null, now);
+                    if (map.TryGetValue(item.Preset.PresetId, out RuleOverride? existing))
+                    {
+                        map[item.Preset.PresetId] = existing with { Enabled = false, UpdatedAtUtc = now };
+                    }
+                    else
+                    {
+                        map[item.Preset.PresetId] = new RuleOverride(item.Preset.PresetId, false, null, null, now);
+                    }
                 }
             }
 
             AppConfig updated = config with
             {
                 PresetOverrides = map.Values.ToList(),
+                DisabledPresetCategories = PresetCategories.NormalizeCategoryList(disabledCategories.ToList()),
                 LastModifiedUtc = now
             };
             await _controller.SaveAppConfigAsync(updated, CancellationToken.None);

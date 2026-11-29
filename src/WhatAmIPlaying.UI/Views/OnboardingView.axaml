@@ -451,7 +451,8 @@
                                                 </StackPanel>
                                                 <Label Grid.Column="2"
                                                        Theme="{StaticResource TagLabel}"
-                                                       Classes="Blue"
+                                                       Classes.Purple="{Binding IsAnimeGameCategory}"
+                                                       Classes.Blue="{Binding !IsAnimeGameCategory}"
                                                        VerticalAlignment="Center"
                                                        Content="{Binding CategoryLabel}" />
                                             </Grid>
