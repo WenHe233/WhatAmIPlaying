@@ -84,6 +84,8 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     private bool _isRunning;
     private bool _isSteamConnected;
     private bool _isStandbySleeping;
+    private bool _awaitingStandbyDisconnect;
+    private bool _pendingWakeReconnectAfterStandbyDisconnect;
     private bool _isInDoze;
     private bool _isNetworkLost;
     private bool _isAuthExpired;
@@ -205,6 +207,8 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 }
 
                 _isStandbySleeping = false;
+                _awaitingStandbyDisconnect = false;
+                _pendingWakeReconnectAfterStandbyDisconnect = false;
                 _isInDoze = false;
                 _isNetworkLost = false;
                 _consecutiveReconnectAttempts = 0;
@@ -303,6 +307,8 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             _consecutiveReconnectAttempts = 0;
             _nextReconnectIn = null;
             _isStandbySleeping = false;
+            _awaitingStandbyDisconnect = false;
+            _pendingWakeReconnectAfterStandbyDisconnect = false;
             _isInDoze = false;
             _isNetworkLost = false;
 
@@ -600,6 +606,8 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             _credentials = null;
             _signedInAccount = null;
             _isAuthExpired = false;
+            _awaitingStandbyDisconnect = false;
+            _pendingWakeReconnectAfterStandbyDisconnect = false;
             _consecutiveReconnectAttempts = 0;
             _nextReconnectIn = null;
 
@@ -635,6 +643,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         switch (ev)
         {
             case SteamSessionEvent.Connected connected:
+                bool disconnectBecauseStandby = false;
                 await _coordLock.WaitAsync(ct);
                 try
                 {
@@ -644,14 +653,31 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                     CancelTimer(ref _reconnectTimer);
 
                     await _fsm.OnSteamConnectedAsync(ct);
-                    // Tuesday Maintenance Re-Hydration ([UX P2-6]): re-evaluate immediately with 0s extra debounce if candidate ran long enough
-                    await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: true, ct);
-                    ScheduleJwtRotationCheckLocked();
+
+                    if (_isStandbySleeping)
+                    {
+                        // An in-flight ConnectAsync finished after entering StandbySleeping:
+                        // immediately tear it down cleanly while preserving wake-reconnect race tracking.
+                        _awaitingStandbyDisconnect = true;
+                        disconnectBecauseStandby = true;
+                    }
+                    else
+                    {
+                        // Tuesday Maintenance Re-Hydration ([UX P2-6]): re-evaluate immediately with 0s extra debounce if candidate ran long enough
+                        await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: true, ct);
+                        ScheduleJwtRotationCheckLocked();
+                    }
                 }
                 finally
                 {
                     _coordLock.Release();
                 }
+
+                if (disconnectBecauseStandby)
+                {
+                    await ExecuteStandbyDisconnectAndRecoverRaceAsync(ct);
+                }
+
                 PublishDashboardSnapshot();
                 break;
 
@@ -678,11 +704,16 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     private async Task HandleSteamDisconnectedAsync(SteamSessionEvent.Disconnected disconnected, CancellationToken ct)
     {
         string? urgentAlert = null;
+        bool reconnectAfterStandbyWakeRace = false;
 
         await _coordLock.WaitAsync(ct);
         try
         {
             _isSteamConnected = false;
+            bool wasPendingWakeReconnect = _pendingWakeReconnectAfterStandbyDisconnect;
+            _awaitingStandbyDisconnect = false;
+            _pendingWakeReconnectAfterStandbyDisconnect = false;
+
             CancelTimer(ref _jwtRotationTimer);
             await _fsm.OnSteamDisconnectedAsync(disconnected.Reason, ct);
 
@@ -716,6 +747,16 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                     ScheduleReconnectLocked(minDelay: TimeSpan.FromSeconds(5));
                 }
             }
+            else if (disconnected.Reason == SteamDisconnectReason.GracefulLocal && wasPendingWakeReconnect
+                && !_isStandbySleeping && !_isInDoze && !_isNetworkLost && !_isAuthExpired && _credentials is not null)
+            {
+                // Wake arrived while StandbySleeping's GracefulLocal disconnect event was still in-flight:
+                // reconnect immediately instead of dropping into permanent disconnected state.
+                CancelTimer(ref _reconnectTimer);
+                _consecutiveReconnectAttempts = 0;
+                _nextReconnectIn = null;
+                reconnectAfterStandbyWakeRace = true;
+            }
             else if (disconnected.Reason == SteamDisconnectReason.GracefulLocal || _isStandbySleeping)
             {
                 CancelTimer(ref _reconnectTimer);
@@ -736,6 +777,9 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
 
         if (urgentAlert is not null)
             UrgentAlertRaised?.Invoke(urgentAlert);
+
+        if (reconnectAfterStandbyWakeRace)
+            _ = TryConnectSteamAsync(_runToken);
 
         PublishDashboardSnapshot();
     }
@@ -834,20 +878,42 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                         if (!_isStandbySleeping)
                         {
                             _isStandbySleeping = true;
+                            _pendingWakeReconnectAfterStandbyDisconnect = false;
                             CancelTimer(ref _reconnectTimer);
                             _nextReconnectIn = null;
                             shouldDisconnectForStandby = _isSteamConnected;
+                            if (shouldDisconnectForStandby)
+                                _awaitingStandbyDisconnect = true;
                             _diagnostics.Record(DiagnosticLevel.Info, "Steam", "STANDBY_SLEEPING_ENTER",
                                 "Android entered StandbySleeping; clearing presence and disconnecting cleanly.");
                         }
                     }
-                    else if (idle.Reason == IdleReason.Active && _isStandbySleeping)
+                    else if (idle.Reason == IdleReason.Active)
                     {
+                        bool wasStandby = _isStandbySleeping;
+                        bool wasInDoze = _isInDoze;
                         _isStandbySleeping = false;
                         _isInDoze = false;
-                        shouldReconnectAfterWake = _credentials is not null && !_isAuthExpired && !_isSteamConnected && !_isNetworkLost;
-                        _diagnostics.Record(DiagnosticLevel.Info, "Steam", "STANDBY_SLEEPING_EXIT",
-                            "Device woke from StandbySleeping; scheduling immediate Steam reconnect.");
+
+                        if (wasStandby)
+                        {
+                            _diagnostics.Record(DiagnosticLevel.Info, "Steam", "STANDBY_SLEEPING_EXIT",
+                                "Device woke from StandbySleeping; scheduling immediate Steam reconnect.");
+                        }
+
+                        if (_awaitingStandbyDisconnect)
+                        {
+                            // StandbySleeping disconnect event has not been drained yet; arm immediate reconnect on arrival.
+                            _pendingWakeReconnectAfterStandbyDisconnect = _credentials is not null && !_isAuthExpired && !_isNetworkLost;
+                        }
+                        else if (_credentials is not null && !_isAuthExpired && !_isSteamConnected && !_isNetworkLost
+                            && (wasStandby || wasInDoze || _reconnectTimer is null))
+                        {
+                            CancelTimer(ref _reconnectTimer);
+                            _consecutiveReconnectAttempts = 0;
+                            _nextReconnectIn = null;
+                            shouldReconnectAfterWake = true;
+                        }
                     }
 
                     await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: false, ct);
@@ -859,15 +925,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
 
                 if (shouldDisconnectForStandby)
                 {
-                    using var flushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    flushCts.CancelAfter(StandbyDisconnectFlushTimeout);
-                    try
-                    {
-                        await _fsm.PrepareGracefulDisconnectAsync(flushCts.Token);
-                    }
-                    catch (OperationCanceledException) { }
-
-                    await _steamPort.DisconnectAsync(ct);
+                    await ExecuteStandbyDisconnectAndRecoverRaceAsync(ct);
                 }
                 else if (shouldReconnectAfterWake)
                 {
@@ -878,6 +936,51 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private async Task ExecuteStandbyDisconnectAndRecoverRaceAsync(CancellationToken ct)
+    {
+        using var flushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        flushCts.CancelAfter(StandbyDisconnectFlushTimeout);
+        try
+        {
+            await _fsm.PrepareGracefulDisconnectAsync(flushCts.Token);
+        }
+        catch (OperationCanceledException) { }
+
+        await _steamPort.DisconnectAsync(ct);
+
+        // If the port was already disconnected (emitted no Disconnected event) and a wake arrived during flush,
+        // clear the awaiting flag and trigger immediate reconnect right here.
+        bool reconnectNow = false;
+        await _coordLock.WaitAsync(ct);
+        try
+        {
+            if (_awaitingStandbyDisconnect && !_isSteamConnected)
+            {
+                _awaitingStandbyDisconnect = false;
+                if (_pendingWakeReconnectAfterStandbyDisconnect
+                    && !_isStandbySleeping && !_isInDoze && !_isNetworkLost && !_isAuthExpired && _credentials is not null)
+                {
+                    _pendingWakeReconnectAfterStandbyDisconnect = false;
+                    CancelTimer(ref _reconnectTimer);
+                    _consecutiveReconnectAttempts = 0;
+                    _nextReconnectIn = null;
+                    reconnectNow = true;
+                }
+                else
+                {
+                    _pendingWakeReconnectAfterStandbyDisconnect = false;
+                }
+            }
+        }
+        finally
+        {
+            _coordLock.Release();
+        }
+
+        if (reconnectNow)
+            _ = TryConnectSteamAsync(ct);
     }
 
     private async Task RunLocalSteamLoopAsync(CancellationToken ct)
