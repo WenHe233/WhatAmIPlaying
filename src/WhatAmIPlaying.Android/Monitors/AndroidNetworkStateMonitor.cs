@@ -34,6 +34,7 @@ public sealed class AndroidNetworkStateMonitor : INetworkStateMonitor, IDisposab
     private DefaultNetworkCallback? _networkCallback;
     private DozeModeReceiver? _dozeReceiver;
     private long _currentActiveNetworkHandle = -1;
+    private bool _lastObservedDoze;
     private bool _registered;
     private bool _disposed;
 
@@ -87,9 +88,11 @@ public sealed class AndroidNetworkStateMonitor : INetworkStateMonitor, IDisposab
 
             try
             {
+                _lastObservedDoze = _powerManager?.IsDeviceIdleMode ?? false;
                 _dozeReceiver = new DozeModeReceiver(this);
                 using var filter = new IntentFilter(PowerManager.ActionDeviceIdleModeChanged);
-                ContextCompat.RegisterReceiver(_context, _dozeReceiver, filter, ContextCompat.ReceiverNotExported);
+                // Protected OS broadcast: use ReceiverExported on Android 14+ so OEM Doze exit broadcasts are never dropped.
+                ContextCompat.RegisterReceiver(_context, _dozeReceiver, filter, ContextCompat.ReceiverExported);
             }
             catch (Exception ex)
             {
@@ -179,8 +182,77 @@ public sealed class AndroidNetworkStateMonitor : INetworkStateMonitor, IDisposab
     internal void HandleDozeModeChanged()
     {
         bool inDoze = _powerManager?.IsDeviceIdleMode ?? false;
+        lock (_stateLock)
+        {
+            if (_disposed)
+                return;
+            _lastObservedDoze = inDoze;
+        }
+
         var kind = inDoze ? NetworkEventKind.DozeEntered : NetworkEventKind.DozeExited;
         _channel.Writer.TryWrite(new NetworkEvent(kind, IsMetered: false, _time.GetTimestamp()));
+    }
+
+    /// <summary>
+    /// Reconciles live Doze and default-network state on wake/resume so missed Doze-exit or network-available
+    /// callbacks after OEM sleep never leave SteamSessionSupervisor stuck waiting.
+    /// </summary>
+    public void ReconcileState()
+    {
+        if (_disposed)
+            return;
+
+        bool inDoze = _powerManager?.IsDeviceIdleMode ?? false;
+        bool emitDozeExited = false;
+        lock (_stateLock)
+        {
+            if (_disposed)
+                return;
+            if (_lastObservedDoze && !inDoze)
+            {
+                _lastObservedDoze = false;
+                emitDozeExited = true;
+            }
+        }
+
+        if (emitDozeExited)
+            _channel.Writer.TryWrite(new NetworkEvent(NetworkEventKind.DozeExited, IsMetered: false, _time.GetTimestamp()));
+
+        if (_connectivityManager is null)
+            return;
+
+        try
+        {
+            Network? active = _connectivityManager.ActiveNetwork;
+            if (active is null)
+                return;
+
+            NetworkCapabilities? caps = _connectivityManager.GetNetworkCapabilities(active);
+            if (caps is null || !caps.HasCapability(NetCapability.Internet))
+                return;
+
+            bool isMetered = !caps.HasCapability(NetCapability.NotMetered);
+            long handle = active.NetworkHandle;
+            bool emitAvailable = false;
+
+            lock (_stateLock)
+            {
+                if (_disposed)
+                    return;
+
+                if (_currentActiveNetworkHandle == -1)
+                {
+                    _currentActiveNetworkHandle = handle;
+                    emitAvailable = true;
+                }
+            }
+
+            if (emitAvailable)
+                _channel.Writer.TryWrite(new NetworkEvent(NetworkEventKind.Available, isMetered, _time.GetTimestamp()));
+        }
+        catch
+        {
+        }
     }
 
     public void Dispose()

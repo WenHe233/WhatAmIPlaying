@@ -29,6 +29,8 @@ public sealed class PresenceQuickTileService : TileService
     {
         base.OnStartListening();
         WaipApplication.InitializeCoreGraph(this);
+        WaipApplication.IdleMonitor.ReconcileScreenState("QS_TILE_LISTEN");
+        WaipApplication.NetworkMonitor.ReconcileState();
         PostUpdateTilePresentation();
     }
 
@@ -50,6 +52,8 @@ public sealed class PresenceQuickTileService : TileService
     {
         base.OnClick();
         WaipApplication.InitializeCoreGraph(this);
+        WaipApplication.IdleMonitor.ReconcileScreenState("QS_TILE_CLICK");
+        WaipApplication.NetworkMonitor.ReconcileState();
 
         DashboardSnapshot snapshot = WaipApplication.Supervisor.GetDashboardSnapshot();
         if (snapshot.VisualState == PresenceVisualState.AuthExpired)

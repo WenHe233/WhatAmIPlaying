@@ -155,6 +155,8 @@ public sealed class PresenceSyncService : Service
 
             case ActionRestoreNotification:
                 _statusNotificationDismissed = false;
+                WaipApplication.IdleMonitor.ReconcileScreenState("SERVICE_RESTORE_NOTIFICATION");
+                WaipApplication.NetworkMonitor.ReconcileState();
                 if (!WaipApplication.Supervisor.IsRunning)
                     _ = EnsureRuntimeActiveAsync();
                 RefreshLiveNotificationAndTile(WaipApplication.Supervisor.GetDashboardSnapshot());
@@ -162,10 +164,14 @@ public sealed class PresenceSyncService : Service
 
             case ActionTogglePause:
                 _statusNotificationDismissed = false;
+                WaipApplication.IdleMonitor.ReconcileScreenState("SERVICE_TOGGLE_PAUSE");
+                WaipApplication.NetworkMonitor.ReconcileState();
                 _ = TogglePrivacyPauseAsync();
                 break;
 
             case ActionClearStatus:
+                WaipApplication.IdleMonitor.ReconcileScreenState("SERVICE_CLEAR_STATUS");
+                WaipApplication.NetworkMonitor.ReconcileState();
                 _ = ForceClearStatusAsync();
                 break;
 
@@ -175,6 +181,8 @@ public sealed class PresenceSyncService : Service
 
             default:
                 _statusNotificationDismissed = false;
+                WaipApplication.IdleMonitor.ReconcileScreenState("SERVICE_START");
+                WaipApplication.NetworkMonitor.ReconcileState();
                 if (!WaipApplication.Supervisor.IsRunning)
                     _ = EnsureRuntimeActiveAsync();
                 RefreshLiveNotificationAndTile(WaipApplication.Supervisor.GetDashboardSnapshot());
@@ -348,6 +356,9 @@ public sealed class PresenceSyncService : Service
             await WaipApplication.EnsureSupervisorStartedAsync(serviceToken).ConfigureAwait(false);
             if (_isStopping || serviceToken.IsCancellationRequested)
                 return;
+
+            WaipApplication.IdleMonitor.ReconcileScreenState("SERVICE_RUNTIME");
+            WaipApplication.NetworkMonitor.ReconcileState();
 
             EnsureObserverLoopStarted();
 

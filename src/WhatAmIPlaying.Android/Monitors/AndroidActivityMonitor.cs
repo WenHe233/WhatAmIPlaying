@@ -27,6 +27,7 @@ namespace WhatAmIPlaying.Android.Monitors;
 public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
 {
     private static readonly TimeSpan ActivePollInterval = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan LockscreenCheckInterval = TimeSpan.FromSeconds(1);
     private const long InitialLookbackMs = 15 * 60_000L;
     private const long UsageStatsFallbackLookbackMs = 60 * 60_000L;
     private const long OverlapWindowMs = 5_000L;
@@ -134,8 +135,13 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         {
             if (!IsScreenInteractiveUnlocked())
             {
-                // Strictly 0 Hz UsageStats polling while screen is off or locked
-                await WaitForScreenWakeOrDelayAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                // Strictly 0 Hz while screen is OFF (Timeout.InfiniteTimeSpan); while screen is ON at the
+                // lockscreen, re-check keyguard every 1s with 0 UsageStats queries so an unlock broadcast
+                // arriving milliseconds before KeyguardManager flips can never park polling forever.
+                TimeSpan waitDuration = (_powerManager?.IsInteractive ?? false)
+                    ? LockscreenCheckInterval
+                    : Timeout.InfiniteTimeSpan;
+                await WaitForScreenWakeOrDelayAsync(waitDuration, ct).ConfigureAwait(false);
                 continue;
             }
 

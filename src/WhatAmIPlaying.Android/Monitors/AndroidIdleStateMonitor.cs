@@ -25,6 +25,8 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 {
     public static readonly TimeSpan ScreenOffGraceDuration = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan OptInMusicHeartbeatInterval = TimeSpan.FromSeconds(28);
+    public static readonly TimeSpan UnlockWatchPollInterval = TimeSpan.FromSeconds(1);
+    public static readonly TimeSpan UnlockWatchMaxDuration = TimeSpan.FromSeconds(60);
     public const int MaxTimedWakeLockMs = 3_000;
 
     private const string ActionScreenOffGraceAlarm = "io.github.wenhe233.whatamiplaying.internal.SCREEN_OFF_GRACE_ALARM";
@@ -59,11 +61,14 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     private ITimer? _screenOffGraceTimer;
     private ITimer? _mediaPauseGraceTimer;
     private ITimer? _optInHeartbeatTimer;
+    private ITimer? _unlockWatchTimer;
     private bool _isScreenOff;
     private bool _screenOffGracePending;
     private bool _isInScreenOffMediaOnly;
+    private IdleReason _lastEmittedReason = IdleReason.Active;
     private long _screenOffSinceElapsedMs;
     private long _lastHeartbeatElapsedMs;
+    private long _unlockWatchStartedElapsedMs;
     private bool _receiverRegistered;
     private bool _disposed;
 
@@ -95,15 +100,63 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     {
         EnsureReceiverRegistered();
 
-        // Emit initial interactive state immediately
-        bool interactiveUnlocked = (_powerManager?.IsInteractive ?? true) && !(_keyguardManager?.IsKeyguardLocked ?? false);
+        // Synchronize initial state with live hardware interactive/keyguard status so StopAsync -> StartAsync
+        // restarts never retain stale screen-off flags or dangling alarms from an earlier session.
+        bool interactiveUnlocked = IsScreenInteractiveUnlocked();
         if (interactiveUnlocked)
         {
+            lock (_stateLock)
+            {
+                _isScreenOff = false;
+                _screenOffGracePending = false;
+                _isInScreenOffMediaOnly = false;
+                _lastEmittedReason = IdleReason.Active;
+                _lastHeartbeatElapsedMs = 0;
+
+                CancelTimerLocked(ref _screenOffGraceTimer);
+                CancelTimerLocked(ref _mediaPauseGraceTimer);
+                CancelTimerLocked(ref _optInHeartbeatTimer);
+                CancelTimerLocked(ref _unlockWatchTimer);
+            }
+
+            CancelWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm);
+            CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
+            ReleasePulseWakeLock();
+            _activityMonitor.SignalScreenStateChanged(true);
+
             yield return IdleState.CreateActive(_time.GetTimestamp());
         }
         else
         {
-            OnScreenOffOrLocked();
+            IdleState? initialSnapshot = null;
+            bool alreadyOff;
+            lock (_stateLock)
+            {
+                alreadyOff = _isScreenOff;
+                if (alreadyOff)
+                {
+                    IdleReason currentReason = _lastEmittedReason == IdleReason.Active
+                        ? IdleReason.ScreenOff
+                        : _lastEmittedReason;
+                    initialSnapshot = new IdleState(
+                        IsIdle: true,
+                        Reason: currentReason,
+                        IdleDuration: GetCurrentScreenOffElapsedLocked(),
+                        MonotonicTimestamp: _time.GetTimestamp());
+                }
+            }
+
+            if (!alreadyOff)
+            {
+                OnScreenOffOrLocked("WATCH_START_LOCKED");
+            }
+            else if (initialSnapshot is not null)
+            {
+                yield return initialSnapshot;
+            }
+
+            if (_powerManager?.IsInteractive ?? false)
+                StartUnlockWatchIfNeeded();
         }
 
         await foreach (IdleState state in _channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -111,6 +164,44 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             yield return state;
         }
     }
+
+    /// <summary>
+    /// Reconciles cached screen-off/standby state against live <see cref="PowerManager.IsInteractive"/>
+    /// and <see cref="KeyguardManager.IsKeyguardLocked"/> flags. Invoked from Activity resume, window focus,
+    /// Foreground Service commands, and Quick Settings Tile events so missed OEM unlock broadcasts can never
+    /// trap the app in StandbySleeping.
+    /// </summary>
+    public void ReconcileScreenState(string source = "RECONCILE")
+    {
+        if (_disposed)
+            return;
+
+        bool interactive = _powerManager?.IsInteractive ?? true;
+        bool keyguardLocked = _keyguardManager?.IsKeyguardLocked ?? false;
+
+        if (interactive && !keyguardLocked)
+        {
+            OnUserPresentUnlocked(source, forceEmitIfNotActive: true);
+        }
+        else if (!interactive)
+        {
+            OnScreenOffOrLocked(source);
+        }
+        else
+        {
+            bool shouldWatch;
+            lock (_stateLock)
+            {
+                shouldWatch = !_disposed && _isScreenOff;
+            }
+
+            if (shouldWatch)
+                StartUnlockWatchIfNeeded();
+        }
+    }
+
+    private bool IsScreenInteractiveUnlocked()
+        => (_powerManager?.IsInteractive ?? true) && !(_keyguardManager?.IsKeyguardLocked ?? false);
 
     /// <summary>
     /// Acquires a hardware-timed non-reference-counted PARTIAL_WAKE_LOCK (strictly &lt;= 3_000ms)
@@ -266,7 +357,11 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             filter.AddAction(Intent.ActionScreenOff);
             filter.AddAction(Intent.ActionScreenOn);
             filter.AddAction(Intent.ActionUserPresent);
-            ContextCompat.RegisterReceiver(_context, _receiver, filter, ContextCompat.ReceiverNotExported);
+            // Android 14+ (API 34-36): ACTION_USER_PRESENT is broadcast by com.android.systemui (KeyguardViewMediator),
+            // NOT system_server (UID 1000). Registering with RECEIVER_NOT_EXPORTED causes BroadcastQueue to drop
+            // ACTION_USER_PRESENT silently (Google Issue #322401235). All three actions are OS protected-broadcasts,
+            // so ContextCompat.ReceiverExported is required and cannot be spoofed by third-party apps.
+            ContextCompat.RegisterReceiver(_context, _receiver, filter, ContextCompat.ReceiverExported);
 
             _alarmReceiver = new IdleAlarmBroadcastReceiver(this);
             using var alarmFilter = new IntentFilter();
@@ -278,7 +373,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         }
     }
 
-    internal void OnScreenOffOrLocked()
+    internal void OnScreenOffOrLocked(string source = "SCREEN_OFF_BROADCAST")
     {
         IdleState? toEmit = null;
         long graceTriggerAtElapsedMs = 0;
@@ -291,12 +386,14 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             _isScreenOff = true;
             _screenOffGracePending = true;
             _isInScreenOffMediaOnly = false;
+            _lastEmittedReason = IdleReason.ScreenOff;
             _screenOffSinceElapsedMs = SystemClock.ElapsedRealtime();
             _lastHeartbeatElapsedMs = 0;
 
             CancelTimerLocked(ref _screenOffGraceTimer);
             CancelTimerLocked(ref _mediaPauseGraceTimer);
             CancelTimerLocked(ref _optInHeartbeatTimer);
+            CancelTimerLocked(ref _unlockWatchTimer);
 
             // [P1-4] Emit IdleReason.ScreenOff (NEVER SessionLocked!) for 0..60s grace window
             toEmit = new IdleState(
@@ -310,6 +407,8 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             graceTriggerAtElapsedMs = _screenOffSinceElapsedMs + (long)ScreenOffGraceDuration.TotalMilliseconds;
         }
 
+        _diagnostics?.Record(DiagnosticLevel.Info, "Monitor", "SCREEN_OFF_ENTER",
+            $"Entered ScreenOff 60s grace window (source={source}).");
         ScheduleWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm, graceTriggerAtElapsedMs);
         CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
         _activityMonitor.SignalScreenStateChanged(false);
@@ -320,11 +419,23 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
     internal void OnScreenOnCheckUnlocked()
     {
-        if (!(_keyguardManager?.IsKeyguardLocked ?? false))
-            OnUserPresentUnlocked();
+        if (IsScreenInteractiveUnlocked())
+        {
+            OnUserPresentUnlocked("SCREEN_ON_UNLOCKED", forceEmitIfNotActive: true);
+            return;
+        }
+
+        // Screen turned on at lockscreen (keyguard still showing): start bounded 1 Hz unlock watcher
+        // strictly while screen remains interactive so OEMs/HyperOS/biometric flows that omit or delay
+        // ACTION_USER_PRESENT still wake immediately upon unlock, while preserving 0 Hz when screen is off.
+        if (_powerManager?.IsInteractive ?? false)
+        {
+            StartUnlockWatchIfNeeded();
+            _activityMonitor.SignalScreenStateChanged(true);
+        }
     }
 
-    internal void OnUserPresentUnlocked()
+    internal void OnUserPresentUnlocked(string source = "USER_PRESENT_BROADCAST", bool forceEmitIfNotActive = false)
     {
         IdleState? toEmit = null;
 
@@ -334,6 +445,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 return;
 
             bool wasOff = _isScreenOff;
+            bool wasNotActive = _lastEmittedReason != IdleReason.Active;
             _isScreenOff = false;
             _screenOffGracePending = false;
             _isInScreenOffMediaOnly = false;
@@ -342,9 +454,13 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             CancelTimerLocked(ref _screenOffGraceTimer);
             CancelTimerLocked(ref _mediaPauseGraceTimer);
             CancelTimerLocked(ref _optInHeartbeatTimer);
+            CancelTimerLocked(ref _unlockWatchTimer);
 
-            if (wasOff)
+            if (wasOff || (forceEmitIfNotActive && wasNotActive))
+            {
+                _lastEmittedReason = IdleReason.Active;
                 toEmit = IdleState.CreateActive(_time.GetTimestamp());
+            }
         }
 
         CancelWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm);
@@ -353,7 +469,54 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         _activityMonitor.SignalScreenStateChanged(true);
 
         if (toEmit is not null)
+        {
+            _diagnostics?.Record(DiagnosticLevel.Info, "Monitor", "SCREEN_WAKE_ACTIVE",
+                $"Exited screen-off/standby to Active (source={source}).");
             _channel.Writer.TryWrite(toEmit);
+        }
+    }
+
+    private void StartUnlockWatchIfNeeded()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || !_isScreenOff)
+                return;
+
+            _unlockWatchStartedElapsedMs = SystemClock.ElapsedRealtime();
+            if (_unlockWatchTimer is not null)
+                return;
+
+            _unlockWatchTimer = _time.CreateTimer(
+                OnUnlockWatchTick,
+                null,
+                UnlockWatchPollInterval,
+                UnlockWatchPollInterval);
+        }
+    }
+
+    private void OnUnlockWatchTick(object? _)
+    {
+        bool interactive = _powerManager?.IsInteractive ?? true;
+        bool keyguardLocked = _keyguardManager?.IsKeyguardLocked ?? false;
+
+        if (interactive && !keyguardLocked)
+        {
+            OnUserPresentUnlocked("UNLOCK_WATCHER", forceEmitIfNotActive: true);
+            return;
+        }
+
+        long nowElapsedMs = SystemClock.ElapsedRealtime();
+        lock (_stateLock)
+        {
+            if (_disposed
+                || !_isScreenOff
+                || !interactive
+                || nowElapsedMs - _unlockWatchStartedElapsedMs >= (long)UnlockWatchMaxDuration.TotalMilliseconds)
+            {
+                CancelTimerLocked(ref _unlockWatchTimer);
+            }
+        }
     }
 
     internal void HandleAlarmTriggered(string action)
@@ -370,6 +533,14 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
     private void OnScreenOffGraceExpired(object? _)
     {
+        // Live hardware reconciliation guard: if the device is already interactive & unlocked when the 60s
+        // grace expires (e.g., unlock broadcast was delayed), recover immediately instead of entering standby.
+        if (IsScreenInteractiveUnlocked())
+        {
+            OnUserPresentUnlocked("GRACE_EXPIRED_ALREADY_UNLOCKED", forceEmitIfNotActive: true);
+            return;
+        }
+
         IdleState? toEmit = null;
         long rescheduleGraceAtElapsedMs = 0;
         long nextHeartbeatAtElapsedMs = 0;
@@ -412,6 +583,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 if (local.ScreenOffMusicContinuity && local.MediaSyncEnabled && batteryExempt && mediaPlaying && !inDoze)
                 {
                     _isInScreenOffMediaOnly = true;
+                    _lastEmittedReason = IdleReason.ScreenOffMediaOnly;
                     _lastHeartbeatElapsedMs = nowElapsedMs;
                     toEmit = new IdleState(
                         IsIdle: true,
@@ -432,6 +604,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 else
                 {
                     _isInScreenOffMediaOnly = false;
+                    _lastEmittedReason = IdleReason.StandbySleeping;
                     toEmit = new IdleState(
                         IsIdle: true,
                         Reason: IdleReason.StandbySleeping,
@@ -500,6 +673,12 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
     private void OnScreenOffMediaPauseExpired(object? _)
     {
+        if (IsScreenInteractiveUnlocked())
+        {
+            OnUserPresentUnlocked("MEDIA_PAUSE_ALREADY_UNLOCKED", forceEmitIfNotActive: true);
+            return;
+        }
+
         IdleState? toEmit = null;
 
         lock (_stateLock)
@@ -512,6 +691,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 return;
 
             _isInScreenOffMediaOnly = false;
+            _lastEmittedReason = IdleReason.StandbySleeping;
             CancelTimerLocked(ref _optInHeartbeatTimer);
 
             long nowTs = _time.GetTimestamp();
@@ -533,6 +713,12 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
     private void OnOptInMusicHeartbeatTick(object? _)
     {
+        if (IsScreenInteractiveUnlocked())
+        {
+            OnUserPresentUnlocked("HEARTBEAT_ALREADY_UNLOCKED", forceEmitIfNotActive: true);
+            return;
+        }
+
         long nowElapsedMs = SystemClock.ElapsedRealtime();
         bool shouldEvaluate;
         lock (_stateLock)
@@ -562,6 +748,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 if (_isScreenOff && _isInScreenOffMediaOnly)
                 {
                     _isInScreenOffMediaOnly = false;
+                    _lastEmittedReason = IdleReason.StandbySleeping;
                     CancelTimerLocked(ref _optInHeartbeatTimer);
                     CancelTimerLocked(ref _mediaPauseGraceTimer);
                     standby = new IdleState(
@@ -694,6 +881,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             CancelTimerLocked(ref _screenOffGraceTimer);
             CancelTimerLocked(ref _mediaPauseGraceTimer);
             CancelTimerLocked(ref _optInHeartbeatTimer);
+            CancelTimerLocked(ref _unlockWatchTimer);
 
             if (_receiverRegistered)
             {
@@ -752,9 +940,9 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         {
             string? action = intent?.Action;
             if (action == Intent.ActionScreenOff)
-                _owner.OnScreenOffOrLocked();
+                _owner.OnScreenOffOrLocked("SCREEN_OFF_BROADCAST");
             else if (action == Intent.ActionUserPresent)
-                _owner.OnUserPresentUnlocked();
+                _owner.OnUserPresentUnlocked("USER_PRESENT_BROADCAST", forceEmitIfNotActive: true);
             else if (action == Intent.ActionScreenOn)
                 _owner.OnScreenOnCheckUnlocked();
         }

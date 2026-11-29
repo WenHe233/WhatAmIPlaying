@@ -130,6 +130,10 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         if (_lastDarkTheme is { } isDark)
             ApplySystemBarThemeOnUiThread(isDark);
 
+        // Reconcile screen-off/standby & Doze/network state immediately whenever the app resumes into foreground
+        WaipApplication.IdleMonitor.ReconcileScreenState("ACTIVITY_RESUME");
+        WaipApplication.NetworkMonitor.ReconcileState();
+
         // [P0-6] Notify UI ViewModels returning from Android system settings so permission badges & health refresh live
         WaipApplication.PlatformUiHost.NotifyAppResumed();
 
@@ -153,6 +157,8 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         base.OnWindowFocusChanged(hasFocus);
         if (hasFocus)
         {
+            WaipApplication.IdleMonitor.ReconcileScreenState("WINDOW_FOCUS");
+            WaipApplication.NetworkMonitor.ReconcileState();
             PushCurrentWindowInsets();
             if (_lastDarkTheme is { } isDark)
                 ApplySystemBarThemeOnUiThread(isDark);
