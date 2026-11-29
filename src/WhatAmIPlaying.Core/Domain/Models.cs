@@ -1,5 +1,7 @@
 namespace WhatAmIPlaying.Core.Domain;
 
+using WhatAmIPlaying.Core.Rules;
+
 /// <summary>
 /// Represents a single observed application/process on the host OS.
 /// Platform monitors MUST populate PlatformId in lowercase invariant form and MUST strip all CLI args/paths from JvmMainTarget.
@@ -196,7 +198,8 @@ public sealed record AppConfig(
     IReadOnlyList<RuleOverride> PresetOverrides,
     IReadOnlyList<DeletionTombstone> Tombstones,
     DateTimeOffset LastModifiedUtc,
-    string LastModifiedByTag
+    string LastModifiedByTag,
+    IReadOnlyList<string>? DisabledPresetCategories = null
 )
 {
     public const int CurrentSchemaVersion = 1;
@@ -222,7 +225,8 @@ public sealed record AppConfig(
             PresetOverrides: [],
             Tombstones: [],
             LastModifiedUtc: nowUtc ?? DateTimeOffset.UtcNow,
-            LastModifiedByTag: lastModifiedByTag
+            LastModifiedByTag: lastModifiedByTag,
+            DisabledPresetCategories: []
         );
 
     public AppConfig WithClampedTimings() =>
@@ -232,8 +236,27 @@ public sealed record AppConfig(
             ExitGraceSeconds = Math.Clamp(ExitGraceSeconds, 2, 15),
             MediaTrackDebounceSeconds = Math.Clamp(MediaTrackDebounceSeconds, 4, 20),
             WindowsAfkMinutes = Math.Clamp(WindowsAfkMinutes, 2, 60),
-            WindowsFullscreenAfkMinutes = Math.Clamp(WindowsFullscreenAfkMinutes, 5, 120)
+            WindowsFullscreenAfkMinutes = Math.Clamp(WindowsFullscreenAfkMinutes, 5, 120),
+            DisabledPresetCategories = PresetCategories.NormalizeCategoryList(DisabledPresetCategories)
         };
+
+    public bool IsPresetCategoryDisabled(string? category)
+    {
+        if (DisabledPresetCategories is null || DisabledPresetCategories.Count == 0)
+            return false;
+
+        string normalized = PresetCategories.Normalize(category);
+        if (normalized.Length == 0)
+            return false;
+
+        for (int i = 0; i < DisabledPresetCategories.Count; i++)
+        {
+            if (string.Equals(PresetCategories.Normalize(DisabledPresetCategories[i]), normalized, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
 }
 
 /// <summary>

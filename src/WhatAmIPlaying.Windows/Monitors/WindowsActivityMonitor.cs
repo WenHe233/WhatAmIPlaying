@@ -593,7 +593,9 @@ internal sealed unsafe partial class WindowsActivityMonitor : IActivityMonitor, 
 
         foreach (PresetRule preset in PresetCatalog.BuiltIn)
         {
-            if (preset.Platform != PlatformKind.Windows || disabledPresets.Contains(preset.PresetId))
+            if (preset.Platform != PlatformKind.Windows
+                || disabledPresets.Contains(preset.PresetId)
+                || config.IsPresetCategoryDisabled(preset.Category))
                 continue;
 
             if (!string.IsNullOrWhiteSpace(preset.PathContains))

@@ -2,6 +2,7 @@ namespace WhatAmIPlaying.Sync;
 
 using System.Text.Json;
 using WhatAmIPlaying.Core.Domain;
+using WhatAmIPlaying.Core.Rules;
 using WhatAmIPlaying.Core.Serialization;
 
 /// <summary>
@@ -142,7 +143,8 @@ internal static class AppConfigJsonCodec
             CustomRules = config.CustomRules ?? [],
             PresetOverrides = config.PresetOverrides ?? [],
             Tombstones = config.Tombstones ?? [],
-            LastModifiedByTag = string.IsNullOrWhiteSpace(config.LastModifiedByTag) ? "unknown" : config.LastModifiedByTag
+            LastModifiedByTag = string.IsNullOrWhiteSpace(config.LastModifiedByTag) ? "unknown" : config.LastModifiedByTag,
+            DisabledPresetCategories = PresetCategories.NormalizeCategoryList(config.DisabledPresetCategories)
         };
 
         return normalized.WithClampedTimings();

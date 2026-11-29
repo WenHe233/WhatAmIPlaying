@@ -392,6 +392,10 @@ public sealed class RuleEngine
             if (isBrowser && titleRedacted)
                 continue;
 
+            string? normalizedAppPath = string.IsNullOrEmpty(app.PathHintNormalized)
+                ? null
+                : NormalizePathSlashes(app.PathHintNormalized);
+
             foreach (EffectiveRule rule in matchingRules)
             {
                 TrackingMode effectiveTracking = isBrowser ? TrackingMode.ForegroundOnly : rule.TrackingMode;
@@ -400,8 +404,8 @@ public sealed class RuleEngine
 
                 if (!string.IsNullOrEmpty(rule.PathContains))
                 {
-                    if (string.IsNullOrEmpty(app.PathHintNormalized)
-                        || !app.PathHintNormalized.Contains(rule.PathContains, StringComparison.OrdinalIgnoreCase))
+                    if (normalizedAppPath is null
+                        || !normalizedAppPath.Contains(rule.PathContains, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -663,6 +667,18 @@ public sealed class RuleEngine
         foreach (RuleOverride ov in config.PresetOverrides)
             overrideMap[ov.PresetId] = ov;
 
+        HashSet<string>? disabledCategories = null;
+        if (config.DisabledPresetCategories is { Count: > 0 } rawDisabled)
+        {
+            disabledCategories = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string? cat in rawDisabled)
+            {
+                string normalized = PresetCategories.Normalize(cat);
+                if (normalized.Length > 0)
+                    disabledCategories.Add(normalized);
+            }
+        }
+
         // Custom rules first (higher tie-break precedence)
         foreach (Rule rule in config.CustomRules)
         {
@@ -677,7 +693,7 @@ public sealed class RuleEngine
                 Tier: rule.Tier,
                 TrackingMode: rule.TrackingMode,
                 DisplayTemplate: rule.DisplayTemplate,
-                PathContains: rule.PathContains?.ToLowerInvariant(),
+                PathContains: string.IsNullOrEmpty(rule.PathContains) ? null : NormalizePathSlashes(rule.PathContains).ToLowerInvariant(),
                 WindowTitleRegex: rule.WindowTitleRegex,
                 JvmMainTargetRegex: rule.JvmMainTargetRegex,
                 AllowRawWindowTitle: rule.AllowRawWindowTitle,
@@ -689,6 +705,12 @@ public sealed class RuleEngine
         {
             if (preset.Platform != platform)
                 continue;
+
+            if (disabledCategories is not null
+                && disabledCategories.Contains(PresetCategories.Normalize(preset.Category)))
+            {
+                continue;
+            }
 
             overrideMap.TryGetValue(preset.PresetId, out RuleOverride? ov);
             if (ov?.Enabled == false)
@@ -706,7 +728,7 @@ public sealed class RuleEngine
                 Tier: preset.Tier,
                 TrackingMode: tracking,
                 DisplayTemplate: displayTemplate,
-                PathContains: preset.PathContains?.ToLowerInvariant(),
+                PathContains: string.IsNullOrEmpty(preset.PathContains) ? null : NormalizePathSlashes(preset.PathContains).ToLowerInvariant(),
                 WindowTitleRegex: null,
                 JvmMainTargetRegex: preset.JvmMainTargetRegex,
                 AllowRawWindowTitle: false,
@@ -715,6 +737,9 @@ public sealed class RuleEngine
 
         return list;
     }
+
+    private static string NormalizePathSlashes(string path)
+        => path.IndexOf('\\') >= 0 ? path.Replace('\\', '/') : path;
 
     private static bool IsBetterCandidate(ScoredCandidate contender, ScoredCandidate currentBest)
     {

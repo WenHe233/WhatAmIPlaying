@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.Sync;
 
 using WhatAmIPlaying.Core.Domain;
+using WhatAmIPlaying.Core.Rules;
 
 /// <summary>
 /// Result of a deterministic 3-way configuration merge (<c>base</c>, <c>local</c>, <c>remote</c>).
@@ -50,6 +51,7 @@ public static class ConfigMerger
         string musicTemplate = MergeScalar(ancestor, local, remote, static c => c.MusicTemplate, StringComparer.Ordinal);
         string musicStaticTemplate = MergeScalar(ancestor, local, remote, static c => c.MusicStaticTemplate, StringComparer.Ordinal);
         IReadOnlyList<string> allowedMediaSources = MergeMediaSources(ancestor is not null, ancestor?.AllowedMediaSources, local.AllowedMediaSources, remote.AllowedMediaSources, local, remote);
+        IReadOnlyList<string> disabledPresetCategories = MergeDisabledPresetCategories(ancestor is not null, ancestor?.DisabledPresetCategories, local.DisabledPresetCategories, remote.DisabledPresetCategories, local, remote);
         int entryDebounceSeconds = MergeScalar(ancestor, local, remote, static c => c.EntryDebounceSeconds);
         int exitGraceSeconds = MergeScalar(ancestor, local, remote, static c => c.ExitGraceSeconds);
         int mediaTrackDebounceSeconds = MergeScalar(ancestor, local, remote, static c => c.MediaTrackDebounceSeconds);
@@ -73,7 +75,8 @@ public static class ConfigMerger
             PresetOverrides: mergedOverrides,
             Tombstones: mergedTombstones,
             LastModifiedUtc: local.LastModifiedUtc,
-            LastModifiedByTag: local.LastModifiedByTag).WithClampedTimings();
+            LastModifiedByTag: local.LastModifiedByTag,
+            DisabledPresetCategories: disabledPresetCategories).WithClampedTimings();
 
         bool hasLocalChanges = !SemanticEquals(local, candidate);
         bool hasRemoteChanges = !SemanticEquals(remote, candidate);
@@ -456,6 +459,37 @@ public static class ConfigMerger
             normRemote, remoteConfig.LastModifiedUtc, remoteConfig.LastModifiedByTag);
     }
 
+    private static IReadOnlyList<string> MergeDisabledPresetCategories(
+        bool hasBase,
+        IReadOnlyList<string>? baseList,
+        IReadOnlyList<string>? localList,
+        IReadOnlyList<string>? remoteList,
+        AppConfig localConfig,
+        AppConfig remoteConfig)
+    {
+        IReadOnlyList<string> normLocal = PresetCategories.NormalizeCategoryList(localList);
+        IReadOnlyList<string> normRemote = PresetCategories.NormalizeCategoryList(remoteList);
+
+        if (normLocal.SequenceEqual(normRemote, StringComparer.Ordinal))
+            return normLocal;
+
+        if (hasBase)
+        {
+            IReadOnlyList<string> normBase = PresetCategories.NormalizeCategoryList(baseList);
+            bool localChanged = !normBase.SequenceEqual(normLocal, StringComparer.Ordinal);
+            bool remoteChanged = !normBase.SequenceEqual(normRemote, StringComparer.Ordinal);
+
+            if (localChanged && !remoteChanged)
+                return normLocal;
+            if (remoteChanged && !localChanged)
+                return normRemote;
+        }
+
+        return PickByLww(
+            normLocal, localConfig.LastModifiedUtc, localConfig.LastModifiedByTag,
+            normRemote, remoteConfig.LastModifiedUtc, remoteConfig.LastModifiedByTag);
+    }
+
     private static List<string> NormalizeMediaSources(IReadOnlyList<string> sources)
     {
         if (sources.Count == 0)
@@ -611,6 +645,12 @@ public static class ConfigMerger
 
         if (!NormalizeMediaSources(a.AllowedMediaSources).SequenceEqual(NormalizeMediaSources(b.AllowedMediaSources), StringComparer.Ordinal))
             return false;
+
+        if (!PresetCategories.NormalizeCategoryList(a.DisabledPresetCategories)
+            .SequenceEqual(PresetCategories.NormalizeCategoryList(b.DisabledPresetCategories), StringComparer.Ordinal))
+        {
+            return false;
+        }
 
         Dictionary<string, Rule> rulesA = IndexRules(a.CustomRules);
         Dictionary<string, Rule> rulesB = IndexRules(b.CustomRules);

@@ -61,6 +61,14 @@ public static class PresetCatalog
                 throw new InvalidOperationException(
                     $"Preset '{preset.PresetId}' pathContains '{preset.PathContains}' violates lowercase invariant.");
             }
+
+            if (string.IsNullOrWhiteSpace(preset.Category)
+                || !string.Equals(preset.Category, PresetCategories.Normalize(preset.Category), StringComparison.Ordinal)
+                || !PresetCategories.IsKnown(preset.Category))
+            {
+                throw new InvalidOperationException(
+                    $"Preset '{preset.PresetId}' category '{preset.Category}' must be a known lowercase category.");
+            }
         }
 
         return presets;
