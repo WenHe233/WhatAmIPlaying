@@ -126,7 +126,9 @@
                                 <u:DualBadge Header="{Binding Loc[App.Subtitle]}"
                                              Content="{Binding StateTitle}"
                                              HeaderBackground="{Binding StateAccentBrush}"
-                                             HeaderForeground="#FFFFFF" />
+                                             HeaderForeground="#FFFFFF"
+                                             Background="{Binding StateSoftBackground}"
+                                             Foreground="{Binding StateAccentBrush}" />
                                 <Border Classes="WaipStatusPill"
                                         Background="{Binding StateSoftBackground}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">

@@ -8,12 +8,52 @@
         <Setter Property="OffContent" Value="" />
     </Style>
 
-    <!-- Stretch form inputs cleanly to fill parent cards & drawers -->
+    <!-- Stretch form inputs cleanly and replace Ursa FormItem's horizontal StackPanel with a finite-width DockPanel so long labels wrap on 420dp viewports -->
     <Style Selector="u|Form TextBox, u|Form ComboBox, u|Form u|NumericIntUpDown">
         <Setter Property="HorizontalAlignment" Value="Stretch" />
     </Style>
+    <Style Selector="u|FormItem:not(:horizontal)">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="4" Margin="0,0,0,10">
+                    <DockPanel Name="PART_LabelRow"
+                               Grid.Row="0"
+                               LastChildFill="True">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="*"
+                                   Margin="0,0,4,0"
+                                   VerticalAlignment="Top"
+                                   Foreground="{DynamicResource SemiColorDanger}"
+                                   IsVisible="{TemplateBinding (u:FormItem.IsRequired)}" />
+                        <Label Name="PART_Label"
+                               HorizontalAlignment="Stretch"
+                               HorizontalContentAlignment="Left"
+                               FontWeight="Medium"
+                               Content="{TemplateBinding (u:FormItem.Label)}" />
+                    </DockPanel>
+                    <ContentPresenter Grid.Row="1"
+                                      Name="PART_ContentPresenter"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      HorizontalAlignment="Stretch" />
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="u|FormItem:no-label /template/ DockPanel#PART_LabelRow">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="u|FormItem /template/ AccessText">
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="u|FormItem /template/ Label#PART_Label /template/ ContentPresenter > AccessText">
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="u|FormItem Label AccessText">
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
 
-    <!-- Disable Ursa CustomDrawerControl / CustomDialogControl outer ScrollViewer (bound via TemplatedParent) & click-eating PART_TitleArea -->
+    <!-- Disable Ursa CustomDrawerControl / CustomDialogControl outer ScrollViewer (bound via TemplatedParent), PART_TitleArea & overlapping PART_CloseButton -->
     <Style Selector="u|CustomDrawerControl.WaipDrawer">
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
@@ -26,6 +66,10 @@
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="IsVisible" Value="False" />
     </Style>
+    <Style Selector="u|CustomDrawerControl.WaipDrawer /template/ Button#PART_CloseButton">
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
     <Style Selector="u|CustomDialogControl.WaipDialog">
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
@@ -35,6 +79,10 @@
         <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
     </Style>
     <Style Selector="u|CustomDialogControl.WaipDialog /template/ Panel#PART_TitleArea">
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="u|CustomDialogControl.WaipDialog /template/ Button#PART_CloseButton">
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="IsVisible" Value="False" />
     </Style>
@@ -133,6 +181,7 @@
         <Setter Property="FontSize" Value="21" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource SemiColorText0}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
 
     <Style Selector="TextBlock.WaipSectionTitle">

@@ -58,10 +58,10 @@
                                    Classes="WaipCaption"
                                    Margin="0,4" />
 
-                        <ListBox Classes="WaipCardList"
-                                 ItemsSource="{Binding FilteredRules}"
-                                 IsVisible="{Binding !HasNoRules}">
-                            <ListBox.ItemTemplate>
+                        <ItemsControl ItemsSource="{Binding FilteredRules}"
+                                      HorizontalAlignment="Stretch"
+                                      IsVisible="{Binding !HasNoRules}">
+                            <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:RuleListItemViewModel">
                                     <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
                                         <StackPanel Spacing="8">
@@ -103,12 +103,12 @@
                                         </StackPanel>
                                     </Border>
                                 </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </Border>
 
-                <!-- Running / Installed App Picker (virtualized ListBox, stretched, filters LauncherIgnoreList + u:DisableContainer) -->
+                <!-- Running / Installed App Picker (full-width ItemsControl inside outer ScrollViewer, filters LauncherIgnoreList + u:DisableContainer) -->
                 <Border Theme="{StaticResource CardBorder}" Padding="16">
                     <StackPanel Spacing="12">
                         <StackPanel Spacing="2">
@@ -124,9 +124,9 @@
                         <u:LoadingContainer IsLoading="{Binding IsLoading}"
                                             HorizontalContentAlignment="Stretch"
                                             VerticalContentAlignment="Stretch">
-                            <ListBox Classes="WaipCardList"
-                                     ItemsSource="{Binding FilteredApps}">
-                                <ListBox.ItemTemplate>
+                            <ItemsControl ItemsSource="{Binding FilteredApps}"
+                                          HorizontalAlignment="Stretch">
+                                <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:SelectableAppItemViewModel">
                                         <Border Classes="WaipSubtleCard" Margin="0,0,0,8">
                                             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
@@ -171,8 +171,8 @@
                                             </Grid>
                                         </Border>
                                     </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </u:LoadingContainer>
                     </StackPanel>
                 </Border>

@@ -184,13 +184,16 @@ public sealed partial class OnboardingViewModel : ObservableObject
     public bool ShowQrLoadingState => IsAuthBusy && !HasQrCode && !IsQrExpired;
     public bool ShowQrErrorState => !IsAuthBusy && !HasQrCode && !IsQrExpired && !string.IsNullOrWhiteSpace(AuthErrorMessage);
     public bool ShowQrPlaceholderState => !IsAuthBusy && !HasQrCode && !IsQrExpired && string.IsNullOrWhiteSpace(AuthErrorMessage);
+    public bool ShowRefreshQrButton => HasQrCode && !IsQrExpired;
     public bool ShowTopErrorBanner => !string.IsNullOrWhiteSpace(AuthErrorMessage) && !(UseQrAuth && ShowQrErrorState);
 
-    public string QrStatusCaption => ShowQrLoadingState
-        ? Loc["Onboarding.Auth.QrLoading"]
-        : HasQrCode
-            ? Loc["Onboarding.Auth.QrReadyStatus"]
-            : Loc["Onboarding.Auth.QrRotating"];
+    public string QrStatusCaption => IsQrExpired
+        ? Loc["Onboarding.Auth.QrExpiredTitle"]
+        : ShowQrLoadingState
+            ? Loc["Onboarding.Auth.QrLoading"]
+            : HasQrCode
+                ? Loc["Onboarding.Auth.QrReadyStatus"]
+                : Loc["Onboarding.Auth.QrRotating"];
 
     public string QrActionButtonText => HasQrCode
         ? Loc["Onboarding.Auth.RefreshQr"]
@@ -721,6 +724,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowQrLoadingState));
         OnPropertyChanged(nameof(ShowQrErrorState));
         OnPropertyChanged(nameof(ShowQrPlaceholderState));
+        OnPropertyChanged(nameof(ShowRefreshQrButton));
         OnPropertyChanged(nameof(ShowTopErrorBanner));
         OnPropertyChanged(nameof(QrStatusCaption));
         OnPropertyChanged(nameof(QrActionButtonText));

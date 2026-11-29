@@ -315,6 +315,7 @@
                                        TextAlignment="Center" />
 
                             <Button HorizontalAlignment="Center"
+                                    IsVisible="{Binding ShowRefreshQrButton}"
                                     Content="{Binding QrActionButtonText}"
                                     IsEnabled="{Binding !IsAuthBusy}"
                                     Command="{Binding StartQrLoginCommand}" />

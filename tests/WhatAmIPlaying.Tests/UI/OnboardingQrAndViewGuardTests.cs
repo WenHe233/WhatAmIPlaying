@@ -106,6 +106,8 @@ public sealed class OnboardingQrAndViewGuardTests
 
         Assert.True(vm.IsQrExpired);
         Assert.False(vm.ShowQrErrorState);
+        Assert.False(vm.ShowRefreshQrButton);
+        Assert.Equal(vm.Loc["Onboarding.Auth.QrExpiredTitle"], vm.QrStatusCaption);
     }
 
     [Fact]
@@ -313,6 +315,22 @@ public sealed class OnboardingQrAndViewGuardTests
         Assert.Contains("IsCloseButtonVisible = false", dialogSvcText, StringComparison.Ordinal);
         Assert.Contains("StyleClass = DrawerStyleClass", dialogSvcText, StringComparison.Ordinal);
         Assert.Contains("StyleClass = DialogStyleClass", dialogSvcText, StringComparison.Ordinal);
+
+        // WaipStyles guards: hides Ursa PART_CloseButton on WaipDialog/WaipDrawer, wraps FormItem AccessText & WaipPageTitle
+        string stylesText = File.ReadAllText(Path.Combine(uiDir, "Styles", "WaipStyles.axaml"));
+        Assert.Contains("u|CustomDialogControl.WaipDialog /template/ Button#PART_CloseButton", stylesText, StringComparison.Ordinal);
+        Assert.Contains("u|CustomDrawerControl.WaipDrawer /template/ Button#PART_CloseButton", stylesText, StringComparison.Ordinal);
+        Assert.Contains("u|FormItem /template/ AccessText", stylesText, StringComparison.Ordinal);
+        Assert.Matches(new Regex(@"Selector=""TextBlock\.WaipPageTitle""[\s\S]*?TextWrapping""\s+Value=""Wrap"""), stylesText);
+
+        // RulesView guard: no unbounded nested ListBox inside outer ScrollViewer
+        string rulesViewText = File.ReadAllText(Path.Combine(uiDir, "Views", "RulesView.axaml"));
+        Assert.DoesNotContain("<ListBox", rulesViewText, StringComparison.Ordinal);
+
+        // DashboardView guard: DualBadge binds semantic state Background/Foreground (never default green on error/pause)
+        string dashboardViewText = File.ReadAllText(Path.Combine(uiDir, "Views", "DashboardView.axaml"));
+        Assert.Contains("Background=\"{Binding StateSoftBackground}\"", dashboardViewText, StringComparison.Ordinal);
+        Assert.Contains("Foreground=\"{Binding StateAccentBrush}\"", dashboardViewText, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -285,18 +285,18 @@
                                          ItemsSource="{Binding FilteredDiagnostics}">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:DiagnosticItemDisplay">
-                                            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" Margin="0,3">
-                                                <TextBlock Text="{Binding TimeText}" Classes="WaipMono WaipCaption" />
-                                                <TextBlock Grid.Column="1"
-                                                           Text="{Binding HeaderText}"
-                                                           Classes="WaipMono"
-                                                           FontWeight="SemiBold"
-                                                           Foreground="{Binding Level, Converter={x:Static conv:WaipConverters.DiagnosticLevelToBrush}}" />
-                                                <TextBlock Grid.Column="2"
-                                                           Text="{Binding Message}"
+                                            <StackPanel Spacing="2" Margin="0,4">
+                                                <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="2">
+                                                    <TextBlock Text="{Binding TimeText}" Classes="WaipMono WaipCaption" />
+                                                    <TextBlock Text="{Binding HeaderText}"
+                                                               Classes="WaipMono"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{Binding Level, Converter={x:Static conv:WaipConverters.DiagnosticLevelToBrush}}" />
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding Message}"
                                                            Classes="WaipMono"
                                                            TextWrapping="Wrap" />
-                                            </Grid>
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
