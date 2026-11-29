@@ -11,6 +11,12 @@ public interface IActivityMonitor
 public interface IMediaSessionMonitor
 {
     IAsyncEnumerable<MediaSnapshot?> WatchAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Notifies the platform media monitor to refresh session bindings or re-evaluate
+    /// immediately after AllowedMediaSources or MediaSyncEnabled changes ([P1-7]).
+    /// </summary>
+    void RefreshBinding() { }
 }
 
 public interface IIdleStateMonitor

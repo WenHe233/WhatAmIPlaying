@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WhatAmIPlaying.Core.Domain;
@@ -19,19 +20,22 @@ public sealed record DiagnosticItemDisplay(
     public string HeaderText => $"[{Category}] {EventCode}";
 }
 
-public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
+public sealed partial class SettingsDiagnosticsViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly Action _openOnboarding;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private AppConfig? _appConfig;
     private LocalDeviceConfig? _localConfig;
     private List<DiagnosticEvent> _allEvents = [];
     private AccountProfile? _lastSignedInAccount;
     private AndroidHealthSnapshot? _lastAndroidHealth;
+    private bool _oemExpanderInitialized;
     private bool _isLoadingState;
+    private bool _locSubscribed;
 
     public SettingsDiagnosticsViewModel(
         IAppController controller,
@@ -67,8 +71,43 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         _selectedBroadcastLanguageChoice = BroadcastLanguageChoices[0];
         _selectedThemeChoice = ThemeChoices[0];
 
-        LocalizationService.Current.PropertyChanged += (_, _) => RefreshLocalizedSummaries();
+        _locChangedHandler = (_, _) => RefreshLocalizedSummaries();
+        AttachLocalization();
     }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (LocalizedOption<string> option in UiLanguageChoices)
+            option.AttachLocalization();
+        foreach (LocalizedOption<string> option in BroadcastLanguageChoices)
+            option.AttachLocalization();
+        foreach (LocalizedOption<string> option in ThemeChoices)
+            option.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (LocalizedOption<string> option in UiLanguageChoices)
+            option.DetachLocalization();
+        foreach (LocalizedOption<string> option in BroadcastLanguageChoices)
+            option.DetachLocalization();
+        foreach (LocalizedOption<string> option in ThemeChoices)
+            option.DetachLocalization();
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
     public bool IsWindows => _platformHost.PlatformKind != PlatformKind.Android;
@@ -106,9 +145,26 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     // Android OEM health & auto-expand flags
     [ObservableProperty] private string _androidDeviceSummary = "-";
     [ObservableProperty] private string _androidUsageStatus = "-";
+    [ObservableProperty] private string _androidPostNotificationsStatus = "-";
     [ObservableProperty] private string _androidBatteryStatus = "-";
     [ObservableProperty] private string _androidHibernationStatus = "-";
     [ObservableProperty] private bool _isHarmonyOsNextDetected;
+
+    public string TimingsSectionTitle => IsWindows
+        ? Loc["Settings.TimingsSection"]
+        : Loc["Settings.TimingsSectionAndroid"];
+
+    public string ShutdownButtonText => IsAndroid
+        ? Loc["Settings.AndroidShutdownService"]
+        : Loc["Settings.ShutdownDaemon"];
+
+    public string ShutdownConfirmHeader => IsAndroid
+        ? Loc["Settings.AndroidShutdownConfirmHeader"]
+        : Loc["Settings.ShutdownConfirmHeader"];
+
+    public string ShutdownConfirmBody => IsAndroid
+        ? Loc["Settings.AndroidShutdownConfirmBody"]
+        : Loc["Settings.ShutdownConfirmBody"];
 
     [ObservableProperty] private bool _isHyperOsExpanded;
     [ObservableProperty] private bool _isColorOsExpanded;
@@ -328,10 +384,30 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task RequestAndroidUsageAccessAsync()
+    {
+        await _platformHost.RequestAndroidUsageAccessAsync();
+        await RefreshAndroidHealthAsync();
+    }
+
+    [RelayCommand]
+    private async Task RequestAndroidPostNotificationsAsync()
+    {
+        await _platformHost.RequestAndroidPostNotificationsAsync();
+        await RefreshAndroidHealthAsync();
+    }
+
+    [RelayCommand]
     private async Task RequestAndroidBatteryExemptionAsync()
     {
         await _platformHost.RequestAndroidBatteryExemptionAsync();
         await RefreshAndroidHealthAsync();
+    }
+
+    [RelayCommand]
+    private async Task OpenAndroidOemKeepAliveSettingsAsync()
+    {
+        await _platformHost.OpenAndroidOemKeepAliveSettingsAsync();
     }
 
     [RelayCommand]
@@ -390,6 +466,8 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         try
         {
             await _controller.RequestDaemonShutdownAsync(CancellationToken.None);
+            if (IsAndroid)
+                _toastService.ShowInfo(Loc["Settings.AndroidServiceStoppedToast"]);
         }
         catch (Exception ex)
         {
@@ -420,6 +498,11 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
 
     private void RefreshLocalizedSummaries()
     {
+        OnPropertyChanged(nameof(TimingsSectionTitle));
+        OnPropertyChanged(nameof(ShutdownButtonText));
+        OnPropertyChanged(nameof(ShutdownConfirmHeader));
+        OnPropertyChanged(nameof(ShutdownConfirmBody));
+
         SignedInAccountSummary = _lastSignedInAccount is { } acc
             ? $"{acc.DisplayPersonaName} ({acc.AccountName})"
             : Loc["Dashboard.NotSignedIn"];
@@ -427,6 +510,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         if (_lastAndroidHealth is { } health)
         {
             AndroidUsageStatus = health.HasUsageAccess ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
+            AndroidPostNotificationsStatus = health.HasPostNotificationsPermission ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
             AndroidBatteryStatus = health.IsIgnoringBatteryOptimizations ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
             AndroidHibernationStatus = health.IsAppHibernationExempt ? Loc["Onboarding.Step3.Granted"] : Loc["Onboarding.Step3.Pending"];
         }
@@ -463,29 +547,42 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         OnPropertyChanged(nameof(HasDiagnostics));
     }
 
-    private async Task RefreshAndroidHealthAsync(CancellationToken ct = default)
+    public async Task RefreshAndroidHealthAsync(CancellationToken ct = default)
     {
-        AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
-        if (health is null)
+        if (!IsAndroid)
             return;
 
-        _lastAndroidHealth = health;
-        AndroidDeviceSummary = $"{health.OemBrand} {health.OemModel} (API {health.AndroidApiLevel})";
-        IsHarmonyOsNextDetected = health.IsHarmonyOsNextUnsupported;
-        RefreshLocalizedSummaries();
+        try
+        {
+            AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
+            if (health is null)
+                return;
 
-        string brand = (health.OemBrand ?? string.Empty).Trim().ToLowerInvariant();
-        IsHyperOsExpanded = brand.Contains("xiaomi", StringComparison.Ordinal)
-            || brand.Contains("redmi", StringComparison.Ordinal)
-            || brand.Contains("poco", StringComparison.Ordinal);
-        IsColorOsExpanded = brand.Contains("oppo", StringComparison.Ordinal)
-            || brand.Contains("oneplus", StringComparison.Ordinal)
-            || brand.Contains("realme", StringComparison.Ordinal);
-        IsOriginOsExpanded = brand.Contains("vivo", StringComparison.Ordinal)
-            || brand.Contains("iqoo", StringComparison.Ordinal);
-        IsHarmonyOsExpanded = brand.Contains("huawei", StringComparison.Ordinal)
-            || brand.Contains("honor", StringComparison.Ordinal)
-            || health.IsHarmonyOsNextUnsupported;
-        IsOneUiExpanded = brand.Contains("samsung", StringComparison.Ordinal);
+            _lastAndroidHealth = health;
+            AndroidDeviceSummary = $"{health.OemBrand} {health.OemModel} (API {health.AndroidApiLevel})";
+            IsHarmonyOsNextDetected = health.IsHarmonyOsNextUnsupported;
+            RefreshLocalizedSummaries();
+
+            if (!_oemExpanderInitialized)
+            {
+                _oemExpanderInitialized = true;
+                string brand = (health.OemBrand ?? string.Empty).Trim().ToLowerInvariant();
+                IsHyperOsExpanded = brand.Contains("xiaomi", StringComparison.Ordinal)
+                    || brand.Contains("redmi", StringComparison.Ordinal)
+                    || brand.Contains("poco", StringComparison.Ordinal);
+                IsColorOsExpanded = brand.Contains("oppo", StringComparison.Ordinal)
+                    || brand.Contains("oneplus", StringComparison.Ordinal)
+                    || brand.Contains("realme", StringComparison.Ordinal);
+                IsOriginOsExpanded = brand.Contains("vivo", StringComparison.Ordinal)
+                    || brand.Contains("iqoo", StringComparison.Ordinal);
+                IsHarmonyOsExpanded = brand.Contains("huawei", StringComparison.Ordinal)
+                    || brand.Contains("honor", StringComparison.Ordinal)
+                    || health.IsHarmonyOsNextUnsupported;
+                IsOneUiExpanded = brand.Contains("samsung", StringComparison.Ordinal);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 }

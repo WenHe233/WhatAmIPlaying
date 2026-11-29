@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -12,14 +13,18 @@ using WhatAmIPlaying.Core.Ports;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 
-public sealed partial class DetectedPresetItemViewModel : ObservableObject
+public sealed partial class DetectedPresetItemViewModel : ObservableObject, IDisposable
 {
+    private readonly PropertyChangedEventHandler _locChangedHandler;
+    private bool _locSubscribed;
+
     public DetectedPresetItemViewModel(PresetRule preset, string localizedName, bool isSelected)
     {
         Preset = preset;
         LocalizedName = localizedName;
         _isSelected = isSelected;
-        LocalizationService.Current.PropertyChanged += (_, _) => OnPropertyChanged(nameof(CategoryLabel));
+        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(CategoryLabel));
+        AttachLocalization();
     }
 
     public PresetRule Preset { get; }
@@ -30,6 +35,26 @@ public sealed partial class DetectedPresetItemViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isSelected;
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 }
 
 /// <summary>
@@ -38,7 +63,7 @@ public sealed partial class DetectedPresetItemViewModel : ObservableObject
 /// Step 2: Auto-detected presets with DisplayNameI18n
 /// Step 3: Minimum viable activation (Windows Auto-Start; Android Usage/Notifications + 4-step Restricted Settings helper)
 /// </summary>
-public sealed partial class OnboardingViewModel : ObservableObject
+public sealed partial class OnboardingViewModel : ObservableObject, IDisposable
 {
     private static readonly SolidColorBrush StepCompletedBrush = new(Color.Parse("#10B981"));
     private static readonly SolidColorBrush StepActiveBrush = new(Color.Parse("#2563EB"));
@@ -54,11 +79,15 @@ public sealed partial class OnboardingViewModel : ObservableObject
     private readonly Func<Task> _onCompleted;
     private readonly Func<string, Geometry?> _qrGeometryBuilder;
     private readonly Func<Action, Task> _dispatchToUi;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private CancellationTokenSource? _authCts;
     private UiAuthChallengeResponder? _challengeResponder;
     private LocalDeviceConfig? _localConfig;
     private AppConfig? _appConfig;
+    private string? _lastSubmittedGuardCode;
+    private bool _awaitingRetryClear;
+    private bool _locSubscribed;
 
     public OnboardingViewModel(
         IAppController controller,
@@ -78,7 +107,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
         // Platform-adaptive default: Android defaults to Steam Guard Push/Code, Windows defaults to QR scan
         _useQrAuth = platformHost.PlatformKind != PlatformKind.Android;
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             OnPropertyChanged(nameof(DetectedSummaryText));
             OnPropertyChanged(nameof(SignedInSummaryText));
@@ -87,6 +116,38 @@ public sealed partial class OnboardingViewModel : ObservableObject
             OnPropertyChanged(nameof(QrStatusCaption));
             OnPropertyChanged(nameof(QrActionButtonText));
         };
+        AttachLocalization();
+    }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (DetectedPresetItemViewModel item in DetectedPresets)
+            item.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (DetectedPresetItemViewModel item in DetectedPresets)
+            item.DetachLocalization();
+    }
+
+    public void Dispose()
+    {
+        CancelActiveAuth();
+        DetachLocalization();
+        ClearDetectedPresets();
     }
 
     public event Action? ClearPinCodeRequested;
@@ -179,6 +240,11 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [ObservableProperty]
     private bool _previousCodeIncorrect;
 
+    [ObservableProperty]
+    private string _androidGuardCodeInput = string.Empty;
+
+    public bool CanSubmitAndroidGuardCode => IsWaitingForCode && NormalizeGuardCode(AndroidGuardCodeInput).Length == 5;
+
     // QR viewport explicit visual state flags (replaces broken <u:Loading> content wrapper)
     public bool HasQrCode => QrGeometry is not null;
     public bool ShowQrLoadingState => IsAuthBusy && !HasQrCode && !IsQrExpired;
@@ -211,6 +277,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
     [ObservableProperty]
     private bool _windowsAutoStartEnabled = true;
 
+    [ObservableProperty]
+    private bool _androidAutoStartEnabled;
+
     public string? WindowsTaskManagerNote => _platformHost.OpenAutoStartTaskManagerNote;
     public bool HasWindowsTaskManagerNote => !string.IsNullOrWhiteSpace(WindowsTaskManagerNote);
 
@@ -219,6 +288,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _androidHasNotificationPermission;
+
+    [ObservableProperty]
+    private bool _androidRestrictedSettingsLikely;
 
     public string DetectedSummaryText => DetectedPresets.Count > 0
         ? Loc.Format("Onboarding.Step2.DetectedCount", DetectedPresets.Count)
@@ -279,6 +351,33 @@ public sealed partial class OnboardingViewModel : ObservableObject
     partial void OnAndroidHasNotificationPermissionChanged(bool value)
         => OnPropertyChanged(nameof(AndroidNotifBadgeText));
 
+    partial void OnIsWaitingForCodeChanged(bool value)
+    {
+        if (!value)
+        {
+            _lastSubmittedGuardCode = null;
+            _awaitingRetryClear = false;
+        }
+        OnPropertyChanged(nameof(CanSubmitAndroidGuardCode));
+    }
+
+    partial void OnAndroidGuardCodeInputChanged(string value)
+    {
+        // Do NOT synchronously write back to AndroidGuardCodeInput during typing — mutating Text inside
+        // TextChanged breaks Android IME composition/cursor state. Normalize uppercase on validation & submission.
+        string normalized = NormalizeGuardCode(value);
+        OnPropertyChanged(nameof(CanSubmitAndroidGuardCode));
+
+        if (IsWaitingForCode
+            && normalized.Length == 5
+            && !string.Equals(_lastSubmittedGuardCode, normalized, StringComparison.Ordinal))
+        {
+            _lastSubmittedGuardCode = normalized;
+            _awaitingRetryClear = true;
+            _challengeResponder?.SubmitCode(normalized);
+        }
+    }
+
     public async Task InitializeAsync(int startAtStep = 1, CancellationToken ct = default)
     {
         int clampedStep = Math.Clamp(startAtStep, 1, 3);
@@ -296,6 +395,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
             _localConfig = await _controller.GetLocalDeviceConfigAsync(ct);
             _appConfig = await _controller.GetAppConfigAsync(ct);
             WindowsAutoStartEnabled = _localConfig.AutoStartEnabled;
+            AndroidAutoStartEnabled = _localConfig.AutoStartEnabled;
 
             DashboardSnapshot snap = await _controller.GetDashboardSnapshotAsync(ct);
             if (snap.SignedInAccount is { } acc)
@@ -347,6 +447,9 @@ public sealed partial class OnboardingViewModel : ObservableObject
         IsAuthBusy = false;
         IsWaitingForPush = false;
         IsWaitingForCode = false;
+        AndroidGuardCodeInput = string.Empty;
+        _lastSubmittedGuardCode = null;
+        _awaitingRetryClear = false;
     }
 
     [RelayCommand]
@@ -463,14 +566,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
                     if (!ReferenceEquals(_authCts, currentCts))
                         return;
 
-                    IsWaitingForPush = false;
-                    IsWaitingForCode = true;
-                    PreviousCodeIncorrect = prevIncorrect;
-                    CodePromptText = kind == AuthChallengeKind.EmailCode
-                        ? Loc.Format("Onboarding.Auth.CodePromptEmail", maskedHint ?? "Steam Email")
-                        : Loc["Onboarding.Auth.CodePromptTotp"];
-                    if (prevIncorrect)
-                        ClearPinCodeRequested?.Invoke();
+                    HandleCodeChallengeRequested(kind, maskedHint, prevIncorrect);
                 });
             },
             onPushRequired: () =>
@@ -533,11 +629,61 @@ public sealed partial class OnboardingViewModel : ObservableObject
         if (digits.Count == 0)
             return;
 
-        string code = string.Concat(digits).Trim();
+        string code = NormalizeGuardCode(string.Concat(digits));
         if (code.Length > 0)
         {
+            _lastSubmittedGuardCode = code;
+            _awaitingRetryClear = true;
             _challengeResponder?.SubmitCode(code);
         }
+    }
+
+    [RelayCommand]
+    private void SubmitAndroidGuardCode()
+    {
+        string code = NormalizeGuardCode(AndroidGuardCodeInput);
+        if (!IsWaitingForCode || code.Length != 5)
+            return;
+
+        _lastSubmittedGuardCode = code;
+        _awaitingRetryClear = true;
+        if (!string.Equals(AndroidGuardCodeInput, code, StringComparison.Ordinal))
+            AndroidGuardCodeInput = code;
+        _challengeResponder?.SubmitCode(code);
+    }
+
+    public void ApplyPastedGuardCode(string? rawClipboardText)
+    {
+        string normalized = NormalizeGuardCode(rawClipboardText);
+        if (normalized.Length == 0)
+        {
+            _toastService.ShowWarning(Loc["Onboarding.Auth.PasteEmpty"]);
+            return;
+        }
+
+        _lastSubmittedGuardCode = null;
+        AndroidGuardCodeInput = normalized;
+    }
+
+    internal static string NormalizeGuardCode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        Span<char> buffer = stackalloc char[5];
+        int written = 0;
+        foreach (char ch in raw)
+        {
+            if (char.IsWhiteSpace(ch))
+                continue;
+            if (!char.IsAsciiLetterOrDigit(ch))
+                continue;
+            buffer[written++] = char.ToUpperInvariant(ch);
+            if (written == 5)
+                break;
+        }
+
+        return written == 0 ? string.Empty : new string(buffer[..written]);
     }
 
     [RelayCommand]
@@ -587,7 +733,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
         if (AndroidHasNotificationPermission)
             return;
 
-        await _platformHost.RequestAndroidNotificationAccessAsync();
+        await _platformHost.RequestAndroidPostNotificationsAsync();
         await RefreshAndroidPermissionsAsync();
     }
 
@@ -605,7 +751,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
             LocalDeviceConfig local = _localConfig ?? await _controller.GetLocalDeviceConfigAsync(CancellationToken.None);
             LocalDeviceConfig updated = local with
             {
-                AutoStartEnabled = IsWindows ? WindowsAutoStartEnabled : local.AutoStartEnabled,
+                AutoStartEnabled = IsWindows ? WindowsAutoStartEnabled : AndroidAutoStartEnabled,
                 OnboardingCompleted = true
             };
             await _controller.SaveLocalDeviceConfigAsync(updated, CancellationToken.None);
@@ -663,14 +809,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
                 }
                 else
                 {
-                    IsWaitingForPush = false;
-                    IsWaitingForCode = true;
-                    PreviousCodeIncorrect = challenge.PreviousCodeWasIncorrect;
-                    CodePromptText = challenge.Kind == AuthChallengeKind.EmailCode
-                        ? Loc.Format("Onboarding.Auth.CodePromptEmail", challenge.MaskedTargetHint ?? "Steam Email")
-                        : Loc["Onboarding.Auth.CodePromptTotp"];
-                    if (challenge.PreviousCodeWasIncorrect)
-                        ClearPinCodeRequested?.Invoke();
+                    HandleCodeChallengeRequested(challenge.Kind, challenge.MaskedTargetHint, challenge.PreviousCodeWasIncorrect);
                 }
                 break;
 
@@ -678,6 +817,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
                 IsAuthBusy = false;
                 IsWaitingForPush = false;
                 IsWaitingForCode = false;
+                AndroidGuardCodeInput = string.Empty;
+                _lastSubmittedGuardCode = null;
                 IsSignedIn = true;
                 SignedInAccountName = confirmed.Profile.DisplayPersonaName;
                 _toastService.ShowSuccess(SignedInSummaryText);
@@ -688,6 +829,8 @@ public sealed partial class OnboardingViewModel : ObservableObject
                 IsAuthBusy = false;
                 IsWaitingForPush = false;
                 IsWaitingForCode = false;
+                AndroidGuardCodeInput = string.Empty;
+                _lastSubmittedGuardCode = null;
                 if (UseQrAuth && failed.IsExpiredOrCancelled)
                 {
                     IsQrExpired = true;
@@ -702,6 +845,32 @@ public sealed partial class OnboardingViewModel : ObservableObject
         }
     }
 
+    private void HandleCodeChallengeRequested(AuthChallengeKind kind, string? maskedHint, bool prevIncorrect)
+    {
+        IsWaitingForPush = false;
+        IsWaitingForCode = true;
+        PreviousCodeIncorrect = prevIncorrect;
+        CodePromptText = kind == AuthChallengeKind.EmailCode
+            ? Loc.Format("Onboarding.Auth.CodePromptEmail", maskedHint ?? "Steam Email")
+            : Loc["Onboarding.Auth.CodePromptTotp"];
+
+        // Deduplicate retry clearing across WaitingForChallenge stream event & IAuthChallengeResponder.RequestCodeAsync.
+        if (prevIncorrect && (_awaitingRetryClear || !string.IsNullOrEmpty(AndroidGuardCodeInput)))
+        {
+            _awaitingRetryClear = false;
+            _lastSubmittedGuardCode = null;
+            AndroidGuardCodeInput = string.Empty;
+            ClearPinCodeRequested?.Invoke();
+        }
+    }
+
+    private void ClearDetectedPresets()
+    {
+        foreach (DetectedPresetItemViewModel item in DetectedPresets)
+            item.Dispose();
+        DetectedPresets.Clear();
+    }
+
     private string FormatAuthError(string? errorCode)
     {
         if (string.IsNullOrWhiteSpace(errorCode))
@@ -710,6 +879,10 @@ public sealed partial class OnboardingViewModel : ObservableObject
         return errorCode switch
         {
             "STEAM_CONNECT_FAILED" => Loc["Onboarding.Auth.Error.ConnectFailed"],
+            "STEAM_CONNECT_TIMEOUT" => Loc["Onboarding.Auth.Error.ConnectTimeout"],
+            "STEAM_TLS_FAILED" => Loc["Onboarding.Auth.Error.TlsFailed"],
+            "STEAM_PROXY_FAILED" => Loc["Onboarding.Auth.Error.ProxyFailed"],
+            "STEAM_DNS_FAILED" => Loc["Onboarding.Auth.Error.DnsFailed"],
             "QR_AUTH_START_FAILED" or "CRED_AUTH_START_FAILED" => Loc["Onboarding.Auth.Error.StartFailed"],
             "AUTH_POLL_ERROR" => Loc["Onboarding.Auth.Error.PollFailed"],
             "RATE_LIMITED" => Loc["Onboarding.Auth.Error.RateLimited"],
@@ -750,7 +923,7 @@ public sealed partial class OnboardingViewModel : ObservableObject
                     overrideDisabled.Add(ov.PresetId);
             }
 
-            DetectedPresets.Clear();
+            ClearDetectedPresets();
             string lang = _appConfig.BroadcastLanguage;
             foreach (PresetRule preset in presets)
             {
@@ -821,13 +994,23 @@ public sealed partial class OnboardingViewModel : ObservableObject
         }
     }
 
-    private async Task RefreshAndroidPermissionsAsync(CancellationToken ct = default)
+    public async Task RefreshAndroidPermissionsAsync(CancellationToken ct = default)
     {
-        AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
-        if (health is not null)
+        if (!IsAndroid)
+            return;
+
+        try
         {
-            AndroidHasUsageAccess = health.HasUsageAccess;
-            AndroidHasNotificationPermission = health.HasPostNotificationsPermission;
+            AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
+            if (health is not null)
+            {
+                AndroidHasUsageAccess = health.HasUsageAccess;
+                AndroidHasNotificationPermission = health.HasPostNotificationsPermission;
+                AndroidRestrictedSettingsLikely = health.IsRestrictedSettingsLikelyActive;
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 }

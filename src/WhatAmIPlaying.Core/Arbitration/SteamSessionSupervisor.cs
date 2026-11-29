@@ -50,10 +50,13 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     private readonly PresenceRateLimiter _rateLimiter;
     private ArbitrationStateMachine _fsm;
 
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _coordLock = new(1, 1);
     private readonly Lock _subscribersLock = new();
     private readonly List<Channel<DashboardSnapshot>> _dashboardSubscribers = [];
-    private readonly CancellationTokenSource _runCts = new();
+    private CancellationTokenSource? _monitorsCts;
+    private CancellationTokenSource? _steamLoopCts;
+    private CancellationToken _runToken = CancellationToken.None;
 
     private AppConfig _appConfig;
     private LocalDeviceConfig _localConfig;
@@ -90,7 +93,8 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     private long? _lastJwtRotationCheckTs;
     private ITimer? _reconnectTimer;
     private ITimer? _jwtRotationTimer;
-    private Task? _backgroundLoopsTask;
+    private Task? _monitorLoopsTask;
+    private Task? _steamLoopTask;
     private bool _disposed;
 
     /// <summary>
@@ -152,52 +156,218 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     public PresenceRateLimiter RateLimiter => _rateLimiter;
     public AppConfig CurrentAppConfig => _appConfig;
     public LocalDeviceConfig CurrentLocalConfig => _localConfig;
+    public bool IsRunning => _isRunning;
+    public bool IsSteamConnected => _isSteamConnected;
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        await _coordLock.WaitAsync(ct);
+        await _lifecycleLock.WaitAsync(ct);
         try
         {
-            if (_isRunning)
+            await _coordLock.WaitAsync(ct);
+            try
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_isRunning)
+                    return;
+
+                _appConfig = (await _configStore.LoadAppConfigAsync(ct)).WithClampedTimings();
+                _localConfig = (await _configStore.LoadLocalDeviceConfigAsync(ct)).WithClampedTimings();
+
+                await _fsm.UpdateDeviceTagAsync(_localConfig.Identity.DeviceTag, ct);
+                await _fsm.SetPersonaOnlineModeAsync(_appConfig.PersonaOnlineMode, ct);
+
+                CancelTimer(ref _privacyPauseExpiryTimer);
+                _privacyPause = PrivacyPauseState.Inactive;
+                RestorePersistedPrivacyPauseLocked();
+
+                var credResult = await _credentialStore.ReadSteamCredentialsAsync(ct);
+                if (credResult.Status == CredentialReadStatus.Found && credResult.Value is { } creds)
+                {
+                    _credentials = creds;
+                    _signedInAccount = BuildAccountProfile(creds);
+                    _isAuthExpired = false;
+                }
+                else if (credResult.Status == CredentialReadStatus.Corrupted)
+                {
+                    _credentials = null;
+                    _signedInAccount = null;
+                    _isAuthExpired = true;
+                    _diagnostics.Record(DiagnosticLevel.Error, "Auth", "CREDENTIAL_VAULT_CORRUPTED",
+                        $"Secure credential store reported corruption ({credResult.DiagnosticCode ?? "unknown"}).");
+                    UrgentAlertRaised?.Invoke("CREDENTIAL_CORRUPTED");
+                }
+                else
+                {
+                    _credentials = null;
+                    _signedInAccount = null;
+                    _isAuthExpired = false;
+                }
+
+                _isStandbySleeping = false;
+                _isInDoze = false;
+                _isNetworkLost = false;
+                _consecutiveReconnectAttempts = 0;
+                _nextReconnectIn = null;
+
+                _monitorsCts?.Dispose();
+                _steamLoopCts?.Dispose();
+                _monitorsCts = new CancellationTokenSource();
+                _steamLoopCts = new CancellationTokenSource();
+                CancellationToken monitorsToken = _monitorsCts.Token;
+                CancellationToken steamLoopToken = _steamLoopCts.Token;
+                _runToken = monitorsToken;
+
+                _isRunning = true;
+                _steamLoopTask = RunSteamEventLoopAsync(steamLoopToken);
+                _monitorLoopsTask = Task.WhenAll(
+                    RunActivityLoopAsync(monitorsToken),
+                    RunMediaLoopAsync(monitorsToken),
+                    RunIdleLoopAsync(monitorsToken),
+                    RunLocalSteamLoopAsync(monitorsToken),
+                    RunNetworkLoopAsync(monitorsToken));
+
+                if (_credentials is not null && !_isStandbySleeping && !_isInDoze && !_isNetworkLost)
+                {
+                    _ = TryConnectSteamAsync(monitorsToken);
+                }
+            }
+            finally
+            {
+                _coordLock.Release();
+            }
+
+            PublishDashboardSnapshot();
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Gracefully clears presence, disconnects Steam CM, cancels and awaits all 6 monitoring loops,
+    /// and resets runtime state so a subsequent <see cref="StartAsync"/> cleanly restarts everything ([P0-8]).
+    /// Safe to call idempotently when already stopped.
+    /// </summary>
+    public async Task StopAsync(CancellationToken ct = default)
+    {
+        if (_disposed)
+            return;
+
+        await _lifecycleLock.WaitAsync(ct);
+        try
+        {
+            if (_disposed)
                 return;
 
-            _appConfig = (await _configStore.LoadAppConfigAsync(ct)).WithClampedTimings();
-            _localConfig = (await _configStore.LoadLocalDeviceConfigAsync(ct)).WithClampedTimings();
+            await StopCoreLockedAsync(ct);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
 
-            await _fsm.UpdateDeviceTagAsync(_localConfig.Identity.DeviceTag, ct);
-            await _fsm.SetPersonaOnlineModeAsync(_appConfig.PersonaOnlineMode, ct);
+    private async Task StopCoreLockedAsync(CancellationToken ct)
+    {
+        CancellationTokenSource? monitorsCts;
+        CancellationTokenSource? steamLoopCts;
+        Task? monitorLoopsTask;
+        Task? steamLoopTask;
+        bool wasRunning;
 
-            RestorePersistedPrivacyPauseLocked();
+        await _coordLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            wasRunning = _isRunning;
+            if (!wasRunning)
+                return;
 
-            var credResult = await _credentialStore.ReadSteamCredentialsAsync(ct);
-            if (credResult.Status == CredentialReadStatus.Found && credResult.Value is { } creds)
+            _isRunning = false;
+
+            CancelTimer(ref _entryDebounceTimer);
+            CancelTimer(ref _exitGraceTimer);
+            CancelTimer(ref _privacyPauseExpiryTimer);
+            CancelTimer(ref _reconnectTimer);
+            CancelTimer(ref _jwtRotationTimer);
+
+            _pendingCandidate = null;
+            _pendingDebounceRequired = TimeSpan.Zero;
+            _committedCandidate = null;
+            _latestActivity = null;
+            _latestMedia = null;
+            _latestIdle = IdleState.CreateActive(_time.GetTimestamp());
+            _latestRuleExplanation = MatchExplanation.Initial;
+            _ruleEngine.ResetTransientHolds();
+            _consecutiveReconnectAttempts = 0;
+            _nextReconnectIn = null;
+            _isStandbySleeping = false;
+            _isInDoze = false;
+            _isNetworkLost = false;
+
+            monitorsCts = _monitorsCts;
+            _monitorsCts = null;
+            steamLoopCts = _steamLoopCts;
+            _steamLoopCts = null;
+            monitorLoopsTask = _monitorLoopsTask;
+            _monitorLoopsTask = null;
+            steamLoopTask = _steamLoopTask;
+            _steamLoopTask = null;
+        }
+        finally
+        {
+            _coordLock.Release();
+        }
+
+        // 1. Stop all 5 OS monitor loops first (outside _coordLock to prevent any wait deadlock)
+        if (monitorsCts is not null)
+        {
+            try { await monitorsCts.CancelAsync(); } catch { }
+        }
+
+        if (monitorLoopsTask is not null)
+        {
+            try { await monitorLoopsTask; } catch { }
+        }
+
+        // 2. Gracefully clear FSM candidate + presence and disconnect Steam CM while Steam event loop can drain disconnect
+        try
+        {
+            using var flushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            flushCts.CancelAfter(StandbyDisconnectFlushTimeout);
+            await _fsm.OnCandidateClearedAsync(isEmergency: true, flushCts.Token);
+            await _fsm.PrepareGracefulDisconnectAsync(flushCts.Token);
+            await _steamPort.DisconnectAsync(flushCts.Token);
+        }
+        catch
+        {
+            // Best-effort graceful disconnect
+        }
+
+        // 3. Stop Steam event loop and dispose CTS instances
+        if (steamLoopCts is not null)
+        {
+            try { await steamLoopCts.CancelAsync(); } catch { }
+        }
+
+        if (steamLoopTask is not null)
+        {
+            try { await steamLoopTask; } catch { }
+        }
+
+        monitorsCts?.Dispose();
+        steamLoopCts?.Dispose();
+
+        // 4. Ensure FSM and connection flags cleanly reflect stopped/disconnected state
+        await _coordLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (!_isRunning)
             {
-                _credentials = creds;
-                _signedInAccount = BuildAccountProfile(creds);
-                _isAuthExpired = false;
-            }
-            else if (credResult.Status == CredentialReadStatus.Corrupted)
-            {
-                _credentials = null;
-                _signedInAccount = null;
-                _isAuthExpired = true;
-                _diagnostics.Record(DiagnosticLevel.Error, "Auth", "CREDENTIAL_VAULT_CORRUPTED",
-                    $"Secure credential store reported corruption ({credResult.DiagnosticCode ?? "unknown"}).");
-                UrgentAlertRaised?.Invoke("CREDENTIAL_CORRUPTED");
-            }
-
-            _isRunning = true;
-            _backgroundLoopsTask = Task.WhenAll(
-                RunSteamEventLoopAsync(_runCts.Token),
-                RunActivityLoopAsync(_runCts.Token),
-                RunMediaLoopAsync(_runCts.Token),
-                RunIdleLoopAsync(_runCts.Token),
-                RunLocalSteamLoopAsync(_runCts.Token),
-                RunNetworkLoopAsync(_runCts.Token));
-
-            if (_credentials is not null && !_isStandbySleeping && !_isInDoze && !_isNetworkLost)
-            {
-                _ = TryConnectSteamAsync(_runCts.Token);
+                _isSteamConnected = false;
+                if (_fsm.State != ArbitrationStateKind.Disconnected)
+                    await _fsm.OnSteamDisconnectedAsync(SteamDisconnectReason.GracefulLocal, CancellationToken.None);
             }
         }
         finally
@@ -262,9 +432,11 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         AppConfig clamped = updated.WithClampedTimings();
         await _configStore.SaveAppConfigAsync(clamped, ct);
 
+        bool mediaSourcesChanged;
         await _coordLock.WaitAsync(ct);
         try
         {
+            mediaSourcesChanged = !SequenceEqualsOrdinalIgnoreCase(_appConfig.AllowedMediaSources, clamped.AllowedMediaSources);
             _appConfig = clamped;
             await _fsm.SetPersonaOnlineModeAsync(clamped.PersonaOnlineMode, ct);
             await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: false, ct);
@@ -273,6 +445,9 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         {
             _coordLock.Release();
         }
+
+        if (mediaSourcesChanged)
+            _mediaMonitor.RefreshBinding();
 
         PublishDashboardSnapshot();
     }
@@ -283,10 +458,16 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         await _configStore.SaveLocalDeviceConfigAsync(clamped, ct);
 
         bool tagChanged;
+        bool mediaBindingChanged;
         await _coordLock.WaitAsync(ct);
         try
         {
             tagChanged = _localConfig.Identity.DeviceTag != clamped.Identity.DeviceTag;
+            mediaBindingChanged = _localConfig.MediaSyncEnabled != clamped.MediaSyncEnabled
+                || _localConfig.ScreenOffMusicContinuity != clamped.ScreenOffMusicContinuity
+                || _localConfig.EnableNetEaseFallback != clamped.EnableNetEaseFallback
+                || _localConfig.EnableFoobar2000Fallback != clamped.EnableFoobar2000Fallback
+                || _localConfig.EnableLxMusicFallback != clamped.EnableLxMusicFallback;
             _localConfig = clamped;
             if (tagChanged)
                 await _fsm.UpdateDeviceTagAsync(clamped.Identity.DeviceTag, ct);
@@ -297,6 +478,9 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         {
             _coordLock.Release();
         }
+
+        if (mediaBindingChanged)
+            _mediaMonitor.RefreshBinding();
 
         PublishDashboardSnapshot();
     }
@@ -343,7 +527,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 _localConfig = localToPersist;
 
                 _privacyPauseExpiryTimer = _time.CreateTimer(
-                    OnPrivacyPauseExpiredCallback, null, clampedDuration, Timeout.InfiniteTimeSpan);
+                    OnPrivacyPauseExpiredCallback, _runToken, clampedDuration, Timeout.InfiniteTimeSpan);
                 _diagnostics.Record(DiagnosticLevel.Info, "Rules", "PRIVACY_PAUSE_TIMED",
                     $"Privacy pause enabled for {(int)clampedDuration.TotalMinutes}m.");
             }
@@ -396,7 +580,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             CancelTimer(ref _reconnectTimer);
 
             if (_isRunning && !_isStandbySleeping && !_isInDoze && !_isNetworkLost)
-                _ = TryConnectSteamAsync(_runCts.Token);
+                _ = TryConnectSteamAsync(_runToken);
         }
         finally
         {
@@ -687,7 +871,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 }
                 else if (shouldReconnectAfterWake)
                 {
-                    _ = TryConnectSteamAsync(_runCts.Token);
+                    _ = TryConnectSteamAsync(ct);
                 }
 
                 PublishDashboardSnapshot();
@@ -767,11 +951,11 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 {
                     if (_isSteamConnected)
                         await _steamPort.DisconnectAsync(ct);
-                    _ = TryConnectSteamAsync(_runCts.Token);
+                    _ = TryConnectSteamAsync(ct);
                 }
                 else if (triggerImmediateReconnect)
                 {
-                    _ = TryConnectSteamAsync(_runCts.Token);
+                    _ = TryConnectSteamAsync(ct);
                 }
 
                 PublishDashboardSnapshot();
@@ -814,7 +998,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 else if (_exitGraceTimer is null)
                 {
                     TimeSpan exitGrace = TimeSpan.FromSeconds(_appConfig.ExitGraceSeconds);
-                    _exitGraceTimer = _time.CreateTimer(OnExitGraceExpiredCallback, null, exitGrace, Timeout.InfiniteTimeSpan);
+                    _exitGraceTimer = _time.CreateTimer(OnExitGraceExpiredCallback, _runToken, exitGrace, Timeout.InfiniteTimeSpan);
                 }
             }
             return;
@@ -856,7 +1040,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             _pendingCandidateSinceTs = nowTs;
             _pendingDebounceRequired = requiredDebounce;
             CancelTimer(ref _entryDebounceTimer);
-            _entryDebounceTimer = _time.CreateTimer(OnEntryDebounceExpiredCallback, null, requiredDebounce, Timeout.InfiniteTimeSpan);
+            _entryDebounceTimer = _time.CreateTimer(OnEntryDebounceExpiredCallback, _runToken, requiredDebounce, Timeout.InfiniteTimeSpan);
         }
         else if (allowZeroDebounceRehydration && _time.GetElapsedTime(_pendingCandidateSinceTs) >= requiredDebounce)
         {
@@ -894,20 +1078,25 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             ct);
     }
 
-    private void OnEntryDebounceExpiredCallback(object? _) => _ = HandleEntryDebounceExpiredAsync();
-    private void OnExitGraceExpiredCallback(object? _) => _ = HandleExitGraceExpiredAsync();
-    private void OnPrivacyPauseExpiredCallback(object? _) => _ = HandlePrivacyPauseExpiredAsync();
-    private void OnReconnectTimerCallback(object? _) => _ = TryConnectSteamAsync(_runCts.Token);
-    private void OnJwtRotationTimerCallback(object? _) => _ = CheckJwtRotationAsync();
+    private void OnEntryDebounceExpiredCallback(object? state) => _ = HandleEntryDebounceExpiredAsync(UnwrapToken(state));
+    private void OnExitGraceExpiredCallback(object? state) => _ = HandleExitGraceExpiredAsync(UnwrapToken(state));
+    private void OnPrivacyPauseExpiredCallback(object? state) => _ = HandlePrivacyPauseExpiredAsync(UnwrapToken(state));
+    private void OnReconnectTimerCallback(object? state) => _ = TryConnectSteamAsync(UnwrapToken(state));
+    private void OnJwtRotationTimerCallback(object? state) => _ = CheckJwtRotationAsync(UnwrapToken(state));
 
-    private async Task HandleEntryDebounceExpiredAsync()
+    private CancellationToken UnwrapToken(object? state)
+        => state is CancellationToken token ? token : _runToken;
+
+    private async Task HandleEntryDebounceExpiredAsync(CancellationToken runToken)
     {
         try
         {
-            await _coordLock.WaitAsync(_runCts.Token);
+            await _coordLock.WaitAsync(runToken);
             try
             {
-                await CommitPendingCandidateLockedAsync(_runCts.Token);
+                if (!_isRunning || runToken.IsCancellationRequested)
+                    return;
+                await CommitPendingCandidateLockedAsync(runToken);
             }
             finally
             {
@@ -919,18 +1108,20 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    private async Task HandleExitGraceExpiredAsync()
+    private async Task HandleExitGraceExpiredAsync(CancellationToken runToken)
     {
         try
         {
-            await _coordLock.WaitAsync(_runCts.Token);
+            await _coordLock.WaitAsync(runToken);
             try
             {
+                if (!_isRunning || runToken.IsCancellationRequested)
+                    return;
                 CancelTimer(ref _exitGraceTimer);
                 if (_committedCandidate is not null && _pendingCandidate is null)
                 {
                     _committedCandidate = null;
-                    await _fsm.OnCandidateClearedAsync(isEmergency: false, _runCts.Token);
+                    await _fsm.OnCandidateClearedAsync(isEmergency: false, runToken);
                 }
             }
             finally
@@ -943,20 +1134,22 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    private async Task HandlePrivacyPauseExpiredAsync()
+    private async Task HandlePrivacyPauseExpiredAsync(CancellationToken runToken)
     {
         LocalDeviceConfig? toPersist = null;
         try
         {
-            await _coordLock.WaitAsync(_runCts.Token);
+            await _coordLock.WaitAsync(runToken);
             try
             {
+                if (!_isRunning || runToken.IsCancellationRequested)
+                    return;
                 if (!_privacyPause.IsActiveAt(_time.GetTimestamp()))
                 {
                     _privacyPause = PrivacyPauseState.Inactive;
                     toPersist = _localConfig with { PrivacyPauseUntilUtc = null };
                     _localConfig = toPersist;
-                    await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: false, _runCts.Token);
+                    await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: false, runToken);
                 }
             }
             finally
@@ -965,7 +1158,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             }
 
             if (toPersist is not null)
-                await _configStore.SaveLocalDeviceConfigAsync(toPersist, _runCts.Token);
+                await _configStore.SaveLocalDeviceConfigAsync(toPersist, runToken);
 
             PublishDashboardSnapshot();
         }
@@ -981,7 +1174,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             await _coordLock.WaitAsync(ct);
             try
             {
-                if (_disposed || !_isRunning || _isSteamConnected || _isStandbySleeping || _isInDoze || _isNetworkLost || _isAuthExpired)
+                if (_disposed || !_isRunning || ct.IsCancellationRequested || _isSteamConnected || _isStandbySleeping || _isInDoze || _isNetworkLost || _isAuthExpired)
                     return;
 
                 if (_credentials is not { } creds)
@@ -999,22 +1192,27 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 await _steamPort.ConnectAsync(options, ct);
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
             _diagnostics.Record(DiagnosticLevel.Warning, "Steam", "CONNECT_EXCEPTION",
                 $"Steam connect attempt failed: {ex.GetType().Name}.");
 
-            await _coordLock.WaitAsync(CancellationToken.None);
             try
             {
-                if (!_disposed && !_isSteamConnected && !_isStandbySleeping && !_isInDoze && !_isNetworkLost && !_isAuthExpired)
-                    ScheduleReconnectLocked(minDelay: null);
+                await _coordLock.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (!_disposed && _isRunning && !ct.IsCancellationRequested && !_isSteamConnected && !_isStandbySleeping && !_isInDoze && !_isNetworkLost && !_isAuthExpired)
+                        ScheduleReconnectLocked(minDelay: null);
+                }
+                finally
+                {
+                    _coordLock.Release();
+                }
+                PublishDashboardSnapshot();
             }
-            finally
-            {
-                _coordLock.Release();
-            }
-            PublishDashboardSnapshot();
+            catch (ObjectDisposedException) { }
         }
     }
 
@@ -1032,14 +1230,14 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         _nextReconnectIn = delay;
 
         CancelTimer(ref _reconnectTimer);
-        if (!_disposed)
-            _reconnectTimer = _time.CreateTimer(OnReconnectTimerCallback, null, delay, Timeout.InfiniteTimeSpan);
+        if (!_disposed && _isRunning)
+            _reconnectTimer = _time.CreateTimer(OnReconnectTimerCallback, _runToken, delay, Timeout.InfiniteTimeSpan);
     }
 
     private void ScheduleJwtRotationCheckLocked()
     {
         CancelTimer(ref _jwtRotationTimer);
-        if (_disposed)
+        if (_disposed || !_isRunning)
             return;
 
         TimeSpan delay = _lastJwtRotationCheckTs is { } lastTs
@@ -1048,18 +1246,18 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         if (delay < TimeSpan.FromSeconds(5))
             delay = TimeSpan.FromSeconds(5);
 
-        _jwtRotationTimer = _time.CreateTimer(OnJwtRotationTimerCallback, null, delay, Timeout.InfiniteTimeSpan);
+        _jwtRotationTimer = _time.CreateTimer(OnJwtRotationTimerCallback, _runToken, delay, Timeout.InfiniteTimeSpan);
     }
 
-    private async Task CheckJwtRotationAsync()
+    private async Task CheckJwtRotationAsync(CancellationToken runToken)
     {
         SteamCredentials? creds = null;
         try
         {
-            await _coordLock.WaitAsync(_runCts.Token);
+            await _coordLock.WaitAsync(runToken);
             try
             {
-                if (!_isSteamConnected || _credentials is null)
+                if (!_isRunning || !_isSteamConnected || _credentials is null)
                     return;
 
                 _lastJwtRotationCheckTs = _time.GetTimestamp();
@@ -1075,9 +1273,10 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             }
 
             if (creds is not null)
-                await _steamPort.TryRotateRefreshTokenAsync(creds, _runCts.Token);
+                await _steamPort.TryRotateRefreshTokenAsync(creds, runToken);
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
             _diagnostics.Record(DiagnosticLevel.Warning, "Auth", "JWT_ROTATION_CHECK_FAILED",
@@ -1087,17 +1286,19 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
 
     private void OnFsmDeviceTagCollision()
     {
-        _ = HandleDeviceTagCollisionAsync();
+        _ = HandleDeviceTagCollisionAsync(_runToken);
     }
 
-    private async Task HandleDeviceTagCollisionAsync()
+    private async Task HandleDeviceTagCollisionAsync(CancellationToken runToken)
     {
         try
         {
-            await _coordLock.WaitAsync(_runCts.Token);
+            await _coordLock.WaitAsync(runToken);
             try
             {
-                await RotateCoupledDeviceIdentityLockedAsync("COLD_START_TAG_COLLISION", _runCts.Token);
+                if (!_isRunning || runToken.IsCancellationRequested)
+                    return;
+                await RotateCoupledDeviceIdentityLockedAsync("COLD_START_TAG_COLLISION", runToken);
             }
             finally
             {
@@ -1105,6 +1306,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
     }
 
     private async Task RotateCoupledDeviceIdentityLockedAsync(string reason, CancellationToken ct)
@@ -1135,7 +1337,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         long deadlineTs = _time.GetTimestamp() + ToTimestampTicks(remaining);
         _privacyPause = new PrivacyPauseState(true, false, deadlineTs, untilUtc);
         _privacyPauseExpiryTimer = _time.CreateTimer(
-            OnPrivacyPauseExpiredCallback, null, remaining, Timeout.InfiniteTimeSpan);
+            OnPrivacyPauseExpiredCallback, _runToken, remaining, Timeout.InfiniteTimeSpan);
     }
 
     private MatchExplanation BuildFullMatchExplanation()
@@ -1170,8 +1372,14 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         if (_isAuthExpired)
             return PresenceVisualState.AuthExpired;
 
+        if (!_isRunning)
+            return PresenceVisualState.Disconnected;
+
         if (_privacyPause.IsActiveAt(_time.GetTimestamp()))
             return PresenceVisualState.PrivacyPaused;
+
+        if (_signedInAccount is null)
+            return PresenceVisualState.Disconnected;
 
         if (match.ArbitrationState == ArbitrationStateKind.YieldedRealGame)
             return PresenceVisualState.YieldedRealGame;
@@ -1186,15 +1394,33 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
                 : PresenceVisualState.Playing;
         }
 
-        if (!_isSteamConnected && _credentials is not null && !_isStandbySleeping)
+        if (!_isSteamConnected)
         {
-            // Calm Tuesday maintenance UX: suppress warning/reconnecting badge for first 3 failed attempts
+            if (_isStandbySleeping)
+                return PresenceVisualState.Disconnected;
+
+            // Calm Tuesday maintenance UX: suppress warning/reconnecting badge for first 3 failed attempts,
+            // while never misreporting ConnectedIdle when Steam CM is disconnected ([P0-8]).
             return _consecutiveReconnectAttempts > CalmReconnectAttemptThreshold
                 ? PresenceVisualState.Reconnecting
-                : PresenceVisualState.ConnectedIdle;
+                : PresenceVisualState.Disconnected;
         }
 
         return PresenceVisualState.ConnectedIdle;
+    }
+
+    private static bool SequenceEqualsOrdinalIgnoreCase(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a.Count != b.Count)
+            return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
     }
 
     private void OnFsmStateChanged() => PublishDashboardSnapshot();
@@ -1235,34 +1461,22 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
     {
         if (_disposed)
             return;
-        _disposed = true;
-        _isRunning = false;
 
-        CancelTimer(ref _entryDebounceTimer);
-        CancelTimer(ref _exitGraceTimer);
-        CancelTimer(ref _privacyPauseExpiryTimer);
-        CancelTimer(ref _reconnectTimer);
-        CancelTimer(ref _jwtRotationTimer);
-
-        _fsm.StateChanged -= OnFsmStateChanged;
-        _fsm.DeviceTagCollisionDetected -= OnFsmDeviceTagCollision;
-
+        await _lifecycleLock.WaitAsync(CancellationToken.None);
         try
         {
-            using var shutdownCts = new CancellationTokenSource(StandbyDisconnectFlushTimeout);
-            await _fsm.PrepareGracefulDisconnectAsync(shutdownCts.Token);
-            if (_isSteamConnected)
-                await _steamPort.DisconnectAsync(shutdownCts.Token);
-        }
-        catch
-        {
-            // Best-effort clean shutdown
-        }
+            if (_disposed)
+                return;
 
-        _runCts.Cancel();
-        if (_backgroundLoopsTask is not null)
+            _fsm.StateChanged -= OnFsmStateChanged;
+            _fsm.DeviceTagCollisionDetected -= OnFsmDeviceTagCollision;
+
+            await StopCoreLockedAsync(CancellationToken.None);
+            _disposed = true;
+        }
+        finally
         {
-            try { await _backgroundLoopsTask; } catch { }
+            _lifecycleLock.Release();
         }
 
         lock (_subscribersLock)
@@ -1274,7 +1488,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
 
         await _fsm.DisposeAsync();
         await _rateLimiter.DisposeAsync();
-        _runCts.Dispose();
         _coordLock.Dispose();
+        _lifecycleLock.Dispose();
     }
 }

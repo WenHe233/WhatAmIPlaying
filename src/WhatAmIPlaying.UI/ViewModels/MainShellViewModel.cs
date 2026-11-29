@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -16,25 +17,41 @@ using WhatAmIPlaying.UI.Views;
 /// Shared root shell ViewModel coordinating responsive desktop/mobile navigation, live dashboard streaming,
 /// onboarding gate, and child page ViewModels with zero reflection.
 /// </summary>
-public sealed partial class MainShellViewModel : ObservableObject
+public sealed partial class MainShellViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly UiDialogService _dialogService;
+    private readonly Func<Action, Task> _dispatchToUi;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
     private CancellationTokenSource? _streamCts;
     private bool _started;
+    private bool _appResumedSubscribed;
+    private bool _locSubscribed;
+
+    private bool _onboardingConfigLoaded;
+    private bool _onboardingCompleted;
+    private bool _onboardingOpenedExplicitly;
+    private bool _onboardingSkippedInSession;
+    private bool _autoShowedOnboardingForColdStart;
+    private bool _hasExplicitNavigation;
+
+    private bool _isDaemonRunning;
+    private bool _isStandbySleeping;
 
     public MainShellViewModel(
         IAppController controller,
         IPlatformUiHost platformHost,
         UiToastService toastService,
-        UiDialogService dialogService)
+        UiDialogService dialogService,
+        Func<Action, Task>? dispatchToUi = null)
     {
         _controller = controller;
         _platformHost = platformHost;
         _toastService = toastService;
         _dialogService = dialogService;
+        _dispatchToUi = dispatchToUi ?? (static action => Dispatcher.UIThread.InvokeAsync(action).GetTask());
 
         NavItems =
         [
@@ -56,13 +73,14 @@ public sealed partial class MainShellViewModel : ObservableObject
         MusicSync = new MusicSyncViewModel(controller, platformHost, toastService);
         SyncBackup = new SyncBackupViewModel(controller, platformHost, toastService, dialogService);
         SettingsDiagnostics = new SettingsDiagnosticsViewModel(controller, platformHost, toastService, OpenOnboardingWizard);
-        Onboarding = new OnboardingViewModel(controller, platformHost, toastService, OnOnboardingCompletedAsync);
+        Onboarding = new OnboardingViewModel(controller, platformHost, toastService, OnOnboardingCompletedAsync, dispatchToUi: _dispatchToUi);
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             OnPropertyChanged(nameof(CurrentStateTitle));
             OnPropertyChanged(nameof(AccountStatusLabel));
         };
+        AttachAllLocalization();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -100,7 +118,7 @@ public sealed partial class MainShellViewModel : ObservableObject
     private Thickness _safeAreaPadding = new(0);
 
     [ObservableProperty]
-    private PresenceVisualState _currentVisualState = PresenceVisualState.ConnectedIdle;
+    private PresenceVisualState _currentVisualState = PresenceVisualState.Disconnected;
 
     [ObservableProperty]
     private string _appVersion = "0.1.0";
@@ -108,7 +126,12 @@ public sealed partial class MainShellViewModel : ObservableObject
     [ObservableProperty]
     private string? _signedInAccountName;
 
-    public string CurrentStateTitle => VisualStatePresentation.GetTitle(CurrentVisualState, Loc);
+    public string CurrentStateTitle => VisualStatePresentation.GetTitle(
+        CurrentVisualState,
+        _isDaemonRunning,
+        !string.IsNullOrWhiteSpace(SignedInAccountName),
+        _isStandbySleeping,
+        Loc);
 
     public string AccountStatusLabel => string.IsNullOrWhiteSpace(SignedInAccountName)
         ? Loc["Dashboard.NotSignedIn"]
@@ -160,6 +183,13 @@ public sealed partial class MainShellViewModel : ObservableObject
             return;
 
         _started = true;
+        AttachAllLocalization();
+        if (!_appResumedSubscribed)
+        {
+            _platformHost.AppResumed += OnHostAppResumed;
+            _appResumedSubscribed = true;
+        }
+
         _streamCts?.Cancel();
         _streamCts?.Dispose();
         _streamCts = new CancellationTokenSource();
@@ -171,6 +201,13 @@ public sealed partial class MainShellViewModel : ObservableObject
     public void Stop()
     {
         _started = false;
+        DetachAllLocalization();
+        if (_appResumedSubscribed)
+        {
+            _platformHost.AppResumed -= OnHostAppResumed;
+            _appResumedSubscribed = false;
+        }
+
         Onboarding.CancelActiveAuth();
 
         CancellationTokenSource? cts = _streamCts;
@@ -182,8 +219,105 @@ public sealed partial class MainShellViewModel : ObservableObject
         }
     }
 
+    public void Dispose()
+    {
+        Stop();
+        Dashboard.Dispose();
+        LiveInspector.Dispose();
+        Rules.Dispose();
+        Presets.Dispose();
+        MusicSync.Dispose();
+        SyncBackup.Dispose();
+        SettingsDiagnostics.Dispose();
+        Onboarding.Dispose();
+        foreach (NavItemModel nav in NavItems)
+            nav.Dispose();
+    }
+
+    private void AttachAllLocalization()
+    {
+        if (!_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (NavItemModel nav in NavItems)
+            nav.AttachLocalization();
+
+        Dashboard.AttachLocalization();
+        LiveInspector.AttachLocalization();
+        Rules.AttachLocalization();
+        Presets.AttachLocalization();
+        MusicSync.AttachLocalization();
+        SyncBackup.AttachLocalization();
+        SettingsDiagnostics.AttachLocalization();
+        Onboarding.AttachLocalization();
+    }
+
+    private void DetachAllLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (NavItemModel nav in NavItems)
+            nav.DetachLocalization();
+
+        Dashboard.DetachLocalization();
+        LiveInspector.DetachLocalization();
+        Rules.DetachLocalization();
+        Presets.DetachLocalization();
+        MusicSync.DetachLocalization();
+        SyncBackup.DetachLocalization();
+        SettingsDiagnostics.DetachLocalization();
+        Onboarding.DetachLocalization();
+    }
+
+    /// <summary>
+    /// Unified Android back navigation dispatch ([P1-3]):
+    /// 1. Closes topmost open dialog/drawer tracked by <see cref="UiDialogService"/>.
+    /// 2. Steps back inside Onboarding (Step 3 -> Step 2 -> Step 1).
+    /// 3. Navigates back to Dashboard from any other main shell page.
+    /// Returns false so Android can background the app from Onboarding Step 1 or Dashboard.
+    /// </summary>
+    public bool TryHandleBackNavigation()
+    {
+        if (_dialogService.TryCloseTopMost())
+            return true;
+
+        if (ShowOnboarding)
+        {
+            if (Onboarding.CurrentStep == 3)
+            {
+                Onboarding.GoBackToStep2Command.Execute(null);
+                return true;
+            }
+
+            if (Onboarding.CurrentStep == 2)
+            {
+                Onboarding.GoBackToStep1Command.Execute(null);
+                return true;
+            }
+
+            return false;
+        }
+
+        if (ActivePage != NavPageId.Dashboard)
+        {
+            NavigateTo(NavPageId.Dashboard);
+            return true;
+        }
+
+        return false;
+    }
+
     public void NavigateTo(NavPageId page)
     {
+        _hasExplicitNavigation = true;
+        _onboardingOpenedExplicitly = false;
         ShowOnboarding = false;
         ActivePage = page;
     }
@@ -225,18 +359,25 @@ public sealed partial class MainShellViewModel : ObservableObject
 
     private void OpenOnboardingForAuth()
     {
+        _onboardingOpenedExplicitly = true;
+        _autoShowedOnboardingForColdStart = false;
         ShowOnboarding = true;
         _ = Onboarding.InitializeAsync(startAtStep: 1);
     }
 
     private void OpenOnboardingWizard()
     {
+        _onboardingOpenedExplicitly = true;
+        _autoShowedOnboardingForColdStart = false;
         ShowOnboarding = true;
         _ = Onboarding.InitializeAsync(startAtStep: 1);
     }
 
     private async Task OnOnboardingCompletedAsync()
     {
+        _onboardingOpenedExplicitly = false;
+        _autoShowedOnboardingForColdStart = false;
+        _onboardingSkippedInSession = true;
         ShowOnboarding = false;
         ActivePage = NavPageId.Dashboard;
         await RefreshActivePageAsync(NavPageId.Dashboard);
@@ -249,35 +390,89 @@ public sealed partial class MainShellViewModel : ObservableObject
         await Rules.OpenEditorForPlatformIdAsync(platformId, displayLabel);
     }
 
+    private void OnHostAppResumed()
+    {
+        if (!_started)
+            return;
+
+        CancellationToken ct = _streamCts?.Token ?? CancellationToken.None;
+        _ = RefreshOnAppResumedAsync(ct);
+    }
+
+    /// <summary>
+    /// Automatically refreshes Android permissions, OEM health snapshots, and dashboard state
+    /// when the host Activity returns from system settings ([P0-6]).
+    /// </summary>
+    public async Task RefreshOnAppResumedAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            if (ct.IsCancellationRequested)
+                return;
+
+            DashboardSnapshot? latest = null;
+            try
+            {
+                latest = await _controller.GetDashboardSnapshotAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch
+            {
+            }
+
+            await _dispatchToUi(() =>
+            {
+                if (latest is not null)
+                    ApplySnapshot(latest);
+            });
+
+            if (ShowOnboarding)
+                await Onboarding.RefreshAndroidPermissionsAsync(ct);
+
+            await Dashboard.RefreshHostHealthAsync(ct);
+            await MusicSync.RefreshAndroidHealthAsync(ct);
+            await SettingsDiagnostics.RefreshAndroidHealthAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+    }
+
     private async Task InitializeAndStreamAsync(CancellationToken ct)
     {
         try
         {
             LocalDeviceConfig local = await _controller.GetLocalDeviceConfigAsync(ct);
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            await _dispatchToUi(() =>
             {
+                _onboardingCompleted = local.OnboardingCompleted;
+                _onboardingConfigLoaded = true;
                 LocalizationService.Current.SetLanguage(local.UiLanguage);
                 WaipAvaloniaApp.ApplyTheme(local.UiTheme);
             });
 
             DashboardSnapshot initial = await _controller.GetDashboardSnapshotAsync(ct);
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            await _dispatchToUi(() =>
             {
                 ApplySnapshot(initial);
-                if (!local.OnboardingCompleted || initial.SignedInAccount is null)
-                {
-                    bool alreadyShowingOnboarding = ShowOnboarding;
-                    ShowOnboarding = true;
-                    if (!alreadyShowingOnboarding)
-                        _ = Onboarding.InitializeAsync(startAtStep: initial.SignedInAccount is null ? 1 : 2);
-                }
+                EvaluateOnboardingGate(initial);
             });
 
             await RefreshActivePageAsync(ActivePage, ct);
 
             await foreach (DashboardSnapshot snapshot in _controller.SubscribeDashboardAsync(ct))
             {
-                await Dispatcher.UIThread.InvokeAsync(() => ApplySnapshot(snapshot));
+                await _dispatchToUi(() =>
+                {
+                    ApplySnapshot(snapshot);
+                    EvaluateOnboardingGate(snapshot);
+                });
             }
         }
         catch (OperationCanceledException)
@@ -290,11 +485,57 @@ public sealed partial class MainShellViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Converges onboarding visibility smoothly without frame-0 flashes when credentials finish loading
+    /// asynchronously during cold start ([P1-5]).
+    /// </summary>
+    private void EvaluateOnboardingGate(DashboardSnapshot snapshot)
+    {
+        if (!_onboardingConfigLoaded || _onboardingOpenedExplicitly || _onboardingSkippedInSession)
+            return;
+
+        if (!_onboardingCompleted)
+        {
+            if (!ShowOnboarding && !_hasExplicitNavigation)
+            {
+                ShowOnboarding = true;
+                _autoShowedOnboardingForColdStart = true;
+                _ = Onboarding.InitializeAsync(startAtStep: snapshot.SignedInAccount is null ? 1 : 2);
+            }
+            return;
+        }
+
+        // OnboardingCompleted == true:
+        // If credentials finish arriving after an automatic cold-start gate opened, smoothly dismiss Onboarding.
+        if (snapshot.SignedInAccount is not null)
+        {
+            if (ShowOnboarding && _autoShowedOnboardingForColdStart)
+            {
+                _autoShowedOnboardingForColdStart = false;
+                Onboarding.CancelActiveAuth();
+                ShowOnboarding = false;
+            }
+            return;
+        }
+
+        // SignedInAccount == null: wait until daemon/supervisor reports running before auto-opening Onboarding
+        // so cold-start Keystore reads never cause a spurious frame-0 Onboarding flash!
+        if (snapshot.IsDaemonRunning && !ShowOnboarding)
+        {
+            ShowOnboarding = true;
+            _autoShowedOnboardingForColdStart = true;
+            _ = Onboarding.InitializeAsync(startAtStep: 1);
+        }
+    }
+
     private void ApplySnapshot(DashboardSnapshot snapshot)
     {
+        _isDaemonRunning = snapshot.IsDaemonRunning;
+        _isStandbySleeping = snapshot.LiveMatch.IsStandbySleeping;
         CurrentVisualState = snapshot.VisualState;
         AppVersion = snapshot.AppVersion;
         SignedInAccountName = snapshot.SignedInAccount?.DisplayPersonaName ?? snapshot.SignedInAccount?.AccountName;
+        OnPropertyChanged(nameof(CurrentStateTitle));
 
         Dashboard.ApplySnapshot(snapshot);
         LiveInspector.ApplySnapshot(snapshot);

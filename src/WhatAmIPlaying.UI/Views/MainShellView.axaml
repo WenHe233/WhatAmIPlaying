@@ -6,6 +6,7 @@
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.MainShellView"
              x:DataType="vm:MainShellViewModel"
+             TopLevel.AutoSafeAreaPadding="False"
              Background="{DynamicResource SemiColorBackground0}">
     <!--
         Root responsive UserControl shell (NEVER UrsaWindow) compatible with both Windows Window and Android SingleView.
@@ -125,6 +126,7 @@
                             </u:IconButton>
 
                             <u:IconButton IsVisible="{Binding IsNavCollapsed}"
+                                          Classes="WaipCompactIcon"
                                           Theme="{DynamicResource BorderlessIconButton}"
                                           Width="40"
                                           Height="40"
@@ -191,6 +193,6 @@
         </DockPanel>
 
         <!-- Embedded Detach-Safe OverlayDialogHost inside SafeAreaPadding for Modals & Drawers -->
-        <u:OverlayDialogHost HostId="WaipMainHost" />
+        <u:OverlayDialogHost x:Name="MainOverlayHost" HostId="WaipMainHost" />
     </Grid>
 </UserControl>

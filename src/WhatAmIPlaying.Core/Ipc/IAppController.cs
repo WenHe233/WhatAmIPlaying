@@ -13,7 +13,15 @@ public sealed record DashboardSnapshot(
     MatchExplanation LiveMatch,
     bool IsDaemonRunning,
     string AppVersion
-);
+)
+{
+    /// <summary>
+    /// Accurate Steam CM connection indicator derived from <see cref="LiveMatch"/> so hosts and UI
+    /// can cleanly distinguish connected-idle from signed-out / stopped / standby states ([P0-8]).
+    /// </summary>
+    [JsonIgnore]
+    public bool IsSteamConnected => LiveMatch.IsSteamConnected;
+}
 
 /// <summary>
 /// UI / IPC-safe auth progress returned by IAppController.

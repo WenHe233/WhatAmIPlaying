@@ -53,8 +53,15 @@ public static partial class HardSensitiveDenylist
     private static readonly string[] AndroidCallDialerEntries =
     [
         "com.android.incallui",
+        "com.android.dialer",
         "com.google.android.dialer",
         "com.samsung.android.incallui",
+        "com.samsung.android.dialer",
+        "com.miui.incallui",
+        "com.oplus.dialer",
+        "com.coloros.incallui",
+        "com.vivo.dialer",
+        "com.huawei.contacts",
         "com.android.phone",
         "com.android.server.telecom",
         "com.miui.voip"

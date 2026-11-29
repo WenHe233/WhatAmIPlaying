@@ -42,7 +42,7 @@ internal sealed unsafe class Win32TrayHost : IDisposable
     private readonly Action _onExitRequested;
 
     private DashboardSnapshot? _latestSnapshot;
-    private PresenceVisualState _currentState = PresenceVisualState.ConnectedIdle;
+    private PresenceVisualState _currentState = PresenceVisualState.Disconnected;
     private HICON _currentIcon;
     private bool _iconAdded;
     private bool _authBalloonShownForEpisode;
@@ -377,7 +377,14 @@ internal sealed unsafe class Win32TrayHost : IDisposable
             PresenceVisualState.PrivacyPaused => "Privacy Pause active",
             PresenceVisualState.Reconnecting => "Reconnecting to Steam...",
             PresenceVisualState.AuthExpired => "Steam sign-in expired",
-            _ => snap.SignedInAccount is not null ? "Connected (Idle)" : "Not signed in"
+            PresenceVisualState.Disconnected => !snap.IsDaemonRunning
+                ? "Stopped"
+                : snap.SignedInAccount is null
+                    ? "Not signed in"
+                    : snap.LiveMatch.IsStandbySleeping
+                        ? "Standby sleeping"
+                        : "Connecting to Steam...",
+            _ => snap.SignedInAccount is not null && snap.IsSteamConnected ? "Connected (Idle)" : "Not signed in"
         };
     }
 

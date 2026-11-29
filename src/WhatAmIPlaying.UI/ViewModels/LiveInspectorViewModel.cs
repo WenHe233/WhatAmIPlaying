@@ -1,5 +1,6 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Ursa.Controls;
@@ -12,11 +13,13 @@ using WhatAmIPlaying.UI.Services;
 /// 5-stage live match explanation ViewModel ("Why isn't my game showing?").
 /// Fully localized in zh-CN / en-US and refreshes live on UiLanguage switch.
 /// </summary>
-public sealed partial class LiveInspectorViewModel : ObservableObject
+public sealed partial class LiveInspectorViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly UiToastService _toastService;
     private readonly Func<string, string?, Task> _openQuickAddEditor;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
+    private bool _locSubscribed;
 
     public LiveInspectorViewModel(
         IAppController controller,
@@ -27,9 +30,30 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
         _toastService = toastService;
         _openQuickAddEditor = openQuickAddEditor;
 
-        LocalizationService.Current.PropertyChanged += (_, _) => RecomputeProjections();
+        _locChangedHandler = (_, _) => RecomputeProjections();
+        AttachLocalization();
         RecomputeProjections();
     }
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
 

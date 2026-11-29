@@ -1,5 +1,6 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using WhatAmIPlaying.UI.Localization;
 
@@ -14,18 +15,42 @@ public enum NavPageId
     SettingsDiagnostics = 6
 }
 
-public sealed partial class NavItemModel : ObservableObject
+public sealed partial class NavItemModel : ObservableObject, IDisposable
 {
+    private readonly PropertyChangedEventHandler _locChangedHandler;
+    private bool _locSubscribed;
+
     public NavItemModel(NavPageId id, string labelKey, string iconKey)
     {
         Id = id;
         LabelKey = labelKey;
         IconKey = iconKey;
-        LocalizationService.Current.PropertyChanged += (_, _) => OnPropertyChanged(nameof(Label));
+        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(Label));
+        AttachLocalization();
     }
 
     public NavPageId Id { get; }
     public string LabelKey { get; }
     public string IconKey { get; }
     public string Label => LocalizationService.Current[LabelKey];
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 }

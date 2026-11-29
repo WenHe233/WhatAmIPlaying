@@ -2,6 +2,9 @@ namespace WhatAmIPlaying.UI.Views;
 
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Ursa.Controls;
 using WhatAmIPlaying.UI.ViewModels;
@@ -41,6 +44,12 @@ public partial class OnboardingView : UserControl
 
     private void OnClearPinCodeRequested()
     {
+        if (_boundVm?.IsAndroid == true)
+        {
+            AndroidGuardCodeBox?.Focus();
+            return;
+        }
+
         // Replacing the PinCode instance guarantees Digits, visual PinCodeItem text, and internal _currentIndex all reset to 0.
         var freshPin = new PinCode
         {
@@ -57,6 +66,38 @@ public partial class OnboardingView : UserControl
         if (DataContext is OnboardingViewModel vm && e.Code is { Count: > 0 })
         {
             vm.SubmitPinCodeDigits(e.Code);
+        }
+    }
+
+    private void OnAndroidGuardCodeKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is OnboardingViewModel vm && vm.CanSubmitAndroidGuardCode)
+        {
+            e.Handled = true;
+            vm.SubmitAndroidGuardCodeCommand.Execute(null);
+        }
+    }
+
+    private async void OnPasteAndroidGuardCodeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not OnboardingViewModel vm)
+            return;
+
+        try
+        {
+            IClipboard? clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null)
+            {
+                vm.ApplyPastedGuardCode(null);
+                return;
+            }
+
+            string? text = await clipboard.TryGetTextAsync();
+            vm.ApplyPastedGuardCode(text);
+        }
+        catch
+        {
+            vm.ApplyPastedGuardCode(null);
         }
     }
 }

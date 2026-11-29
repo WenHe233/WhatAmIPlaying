@@ -2,6 +2,7 @@ namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WhatAmIPlaying.Core.Domain;
@@ -11,15 +12,17 @@ using WhatAmIPlaying.Core.Sanitization;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 
-public sealed partial class MusicSyncViewModel : ObservableObject
+public sealed partial class MusicSyncViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private AppConfig? _appConfig;
     private LocalDeviceConfig? _localConfig;
     private bool _isLoadingState;
+    private bool _locSubscribed;
 
     public MusicSyncViewModel(
         IAppController controller,
@@ -48,13 +51,44 @@ public sealed partial class MusicSyncViewModel : ObservableObject
             .ToList();
 
         AllowedMediaSources.CollectionChanged += OnAllowedMediaSourcesChanged;
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             OnPropertyChanged(nameof(AndroidNotifAccessBadgeText));
             OnPropertyChanged(nameof(AndroidBatteryBadgeText));
         };
+        AttachLocalization();
 
         RecomputePreview();
+    }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (LocalizedOption<MusicDisplayMode> option in DisplayModeOptions)
+            option.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (LocalizedOption<MusicDisplayMode> option in DisplayModeOptions)
+            option.DetachLocalization();
+    }
+
+    public void Dispose()
+    {
+        DetachLocalization();
+        AllowedMediaSources.CollectionChanged -= OnAllowedMediaSourcesChanged;
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -172,14 +206,7 @@ public sealed partial class MusicSyncViewModel : ObservableObject
                 AllowedMediaSources.Add(src);
 
             if (IsAndroid)
-            {
-                AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
-                if (health is not null)
-                {
-                    AndroidHasNotificationAccess = health.HasNotificationAccess;
-                    AndroidBatteryExempt = health.IsIgnoringBatteryOptimizations;
-                }
-            }
+                await RefreshAndroidHealthAsync(ct);
 
             RecomputePreview();
             IsDirty = false;
@@ -194,6 +221,28 @@ public sealed partial class MusicSyncViewModel : ObservableObject
         finally
         {
             _isLoadingState = false;
+        }
+    }
+
+    /// <summary>
+    /// Refreshes Android notification-listener and battery-exemption badges without clobbering unsaved form edits ([P0-6]).
+    /// </summary>
+    public async Task RefreshAndroidHealthAsync(CancellationToken ct = default)
+    {
+        if (!IsAndroid)
+            return;
+
+        try
+        {
+            AndroidHealthSnapshot? health = await _platformHost.GetAndroidHealthSnapshotAsync(ct);
+            if (health is not null)
+            {
+                AndroidHasNotificationAccess = health.HasNotificationAccess;
+                AndroidBatteryExempt = health.IsIgnoringBatteryOptimizations;
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 

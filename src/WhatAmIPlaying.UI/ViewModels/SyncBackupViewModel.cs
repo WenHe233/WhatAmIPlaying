@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Irihi.Avalonia.Shared.Contracts;
@@ -65,16 +66,18 @@ public sealed partial class BackupEntryItemViewModel : ObservableObject
     private Task RestoreAsync() => _onRestore(this);
 }
 
-public sealed partial class SyncBackupViewModel : ObservableObject
+public sealed partial class SyncBackupViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly UiDialogService _dialogService;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private LocalDeviceConfig? _localConfig;
     private DateTimeOffset? _lastSyncedUtc;
     private bool _isLoadingState;
+    private bool _locSubscribed;
 
     public SyncBackupViewModel(
         IAppController controller,
@@ -95,12 +98,39 @@ public sealed partial class SyncBackupViewModel : ObservableObject
         ];
         _selectedProviderOption = ProviderOptions[0];
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             if (_lastSyncedUtc is { } last)
                 LastSyncSummary = Loc.Format("Sync.LastSyncAt", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         };
+        AttachLocalization();
     }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (LocalizedOption<SyncProviderKind> option in ProviderOptions)
+            option.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (LocalizedOption<SyncProviderKind> option in ProviderOptions)
+            option.DetachLocalization();
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
     public IReadOnlyList<LocalizedOption<SyncProviderKind>> ProviderOptions { get; }

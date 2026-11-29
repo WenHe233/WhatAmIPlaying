@@ -85,9 +85,13 @@
                         <TextBlock Text="{Binding Loc[Settings.PersonaSection]}" Classes="WaipSectionTitle" />
                         <u:Banner Classes="Bordered"
                                   Type="Information"
-                                  Header="{Binding Loc[Settings.PersonaBannerTitle]}"
                                   Content="{Binding Loc[Settings.PersonaBannerBody]}"
-                                  CanClose="False" />
+                                  CanClose="False">
+                            <u:Banner.Header>
+                                <TextBlock Text="{Binding Loc[Settings.PersonaBannerTitle]}"
+                                           TextWrapping="Wrap" />
+                            </u:Banner.Header>
+                        </u:Banner>
                         <StackPanel Spacing="8">
                             <RadioButton Theme="{StaticResource CardRadioButton}"
                                          HorizontalAlignment="Stretch"
@@ -111,10 +115,10 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Debounce & AFK Settings (responsive LabelPosition=Top) -->
+                <!-- Debounce & AFK Settings (Windows-only AFK inputs hidden on Android [P1-12]) -->
                 <Border Theme="{StaticResource CardBorder}" Padding="16">
                     <StackPanel Spacing="12">
-                        <TextBlock Text="{Binding Loc[Settings.TimingsSection]}" Classes="WaipSectionTitle" />
+                        <TextBlock Text="{Binding TimingsSectionTitle}" Classes="WaipSectionTitle" />
                         <u:Form LabelPosition="Top" HorizontalAlignment="Stretch">
                             <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.EntryDebounce]}"
                                                 Minimum="5"
@@ -124,6 +128,8 @@
                                                 Minimum="2"
                                                 Maximum="15"
                                                 Value="{Binding ExitGraceSeconds, Mode=TwoWay}" />
+                        </u:Form>
+                        <u:Form IsVisible="{Binding IsWindows}" LabelPosition="Top" HorizontalAlignment="Stretch">
                             <u:NumericIntUpDown u:FormItem.Label="{Binding Loc[Settings.WinAfk]}"
                                                 Minimum="2"
                                                 Maximum="60"
@@ -187,27 +193,56 @@
                         <u:Banner IsVisible="{Binding IsHarmonyOsNextDetected}"
                                   Classes="Bordered"
                                   Type="Error"
-                                  Header="{Binding Loc[Settings.Oem.HarmonyOS]}"
                                   Content="{Binding Loc[Settings.Oem.HarmonyOS.Steps]}"
-                                  CanClose="False" />
+                                  CanClose="False">
+                            <u:Banner.Header>
+                                <TextBlock Text="{Binding Loc[Settings.Oem.HarmonyOS]}"
+                                           TextWrapping="Wrap" />
+                            </u:Banner.Header>
+                        </u:Banner>
 
-                        <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+                        <!-- Android Boot / Update Auto-Resume Toggle ([P1-1]) -->
+                        <Border Classes="WaipSubtleCard">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Loc[Settings.AndroidAutoStart]}"
+                                               FontWeight="Medium"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding Loc[Settings.AndroidAutoStartDesc]}"
+                                               Classes="WaipCaption" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1"
+                                              VerticalAlignment="Center"
+                                              IsChecked="{Binding AutoStartEnabled, Mode=TwoWay}" />
+                            </Grid>
+                        </Border>
+
+                        <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="8">
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Loc[Settings.Field.Device]}" Classes="WaipCaption" />
                             <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding AndroidDeviceSummary}" TextWrapping="Wrap" />
 
                             <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Loc[Settings.Field.UsageAccess]}" Classes="WaipCaption" />
                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding AndroidUsageStatus}" TextWrapping="Wrap" />
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[Settings.Field.BatteryUnrestricted]}" Classes="WaipCaption" />
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AndroidBatteryStatus}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[Settings.Field.PostNotifications]}" Classes="WaipCaption" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AndroidPostNotificationsStatus}" TextWrapping="Wrap" />
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding Loc[Settings.Field.HibernationExempt]}" Classes="WaipCaption" />
-                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding AndroidHibernationStatus}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding Loc[Settings.Field.BatteryUnrestricted]}" Classes="WaipCaption" />
+                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding AndroidBatteryStatus}" TextWrapping="Wrap" />
+
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="{Binding Loc[Settings.Field.HibernationExempt]}" Classes="WaipCaption" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding AndroidHibernationStatus}" TextWrapping="Wrap" />
                         </Grid>
 
                         <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="8">
+                            <Button Content="{Binding Loc[Settings.AndroidGrantUsageAccess]}"
+                                    Command="{Binding RequestAndroidUsageAccessCommand}" />
+                            <Button Content="{Binding Loc[Settings.AndroidGrantPostNotifications]}"
+                                    Command="{Binding RequestAndroidPostNotificationsCommand}" />
                             <Button Content="{Binding Loc[Music.RequestBatteryExempt]}"
                                     Command="{Binding RequestAndroidBatteryExemptionCommand}" />
+                            <Button Content="{Binding Loc[Settings.AndroidOpenOemKeepAlive]}"
+                                    Command="{Binding OpenAndroidOemKeepAliveSettingsCommand}" />
                             <Button Content="{Binding Loc[Onboarding.Step3.OpenAppDetails]}"
                                     Command="{Binding OpenAndroidAppDetailsCommand}" />
                         </WrapPanel>
@@ -331,14 +366,13 @@
                                         Content="{Binding Loc[Settings.SignOut]}" />
                             </u:PopConfirm>
 
-                            <u:PopConfirm IsVisible="{Binding IsWindows}"
-                                          Classes="Warning"
+                            <u:PopConfirm Classes="Warning"
                                           HandleAsyncCommand="True"
-                                          PopupHeader="{Binding Loc[Settings.ShutdownConfirmHeader]}"
-                                          PopupContent="{Binding Loc[Settings.ShutdownConfirmBody]}"
+                                          PopupHeader="{Binding ShutdownConfirmHeader}"
+                                          PopupContent="{Binding ShutdownConfirmBody}"
                                           ConfirmCommand="{Binding ShutdownDaemonCommand}">
                                 <Button Classes="Warning"
-                                        Content="{Binding Loc[Settings.ShutdownDaemon]}" />
+                                        Content="{Binding ShutdownButtonText}" />
                             </u:PopConfirm>
                         </WrapPanel>
                     </StackPanel>

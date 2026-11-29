@@ -73,6 +73,7 @@ internal static unsafe class TrayIconGenerator
             PresenceVisualState.Playing => (0x10, 0xB9, 0x81),         // Emerald green
             PresenceVisualState.Listening => (0x8B, 0x5C, 0xF6),       // Violet
             PresenceVisualState.ConnectedIdle => isLightTaskbar ? ((byte)0x1E, (byte)0x29, (byte)0x3B) : ((byte)0xE2, (byte)0xE8, (byte)0xF0),
+            PresenceVisualState.Disconnected => (0x64, 0x74, 0x8B),
             PresenceVisualState.YieldedRealGame => (0x25, 0x63, 0xEB), // Dimmed Steam blue
             PresenceVisualState.YieldedToPeer => (0x08, 0x91, 0xB2),   // Cyan
             PresenceVisualState.PrivacyPaused => (0xF5, 0x9E, 0x0B),   // Amber
@@ -108,7 +109,7 @@ internal static unsafe class TrayIconGenerator
                     continue;
                 }
 
-                if (state == PresenceVisualState.Reconnecting)
+                if (state == PresenceVisualState.Reconnecting || state == PresenceVisualState.Disconnected)
                 {
                     // Dashed neutral ring + center dot
                     float angle = MathF.Atan2(ny, nx);

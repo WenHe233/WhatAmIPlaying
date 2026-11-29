@@ -42,25 +42,28 @@
                                     CornerRadius="15"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Background="{Binding Step1BadgeBackground}"
-                                    BorderBrush="{Binding Step1BadgeBorder}"
-                                    BorderThickness="1.5">
-                                <Panel>
-                                    <TextBlock Text="1"
-                                               IsVisible="{Binding !IsStep1Completed}"
-                                               FontSize="13"
-                                               FontWeight="Bold"
-                                               Foreground="{Binding Step1BadgeForeground}"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
-                                    <PathIcon IsVisible="{Binding IsStep1Completed}"
-                                              Width="14"
-                                              Height="14"
-                                              Data="{StaticResource WaipIconCheck}"
-                                              Foreground="#FFFFFF"
-                                              HorizontalAlignment="Center"
-                                              VerticalAlignment="Center" />
-                                </Panel>
+                                    Background="{DynamicResource SemiColorBackground1}">
+                                <Border CornerRadius="15"
+                                        Background="{Binding Step1BadgeBackground}"
+                                        BorderBrush="{Binding Step1BadgeBorder}"
+                                        BorderThickness="1.5">
+                                    <Panel>
+                                        <TextBlock Text="1"
+                                                   IsVisible="{Binding !IsStep1Completed}"
+                                                   FontSize="13"
+                                                   FontWeight="Bold"
+                                                   Foreground="{Binding Step1BadgeForeground}"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                        <PathIcon IsVisible="{Binding IsStep1Completed}"
+                                                  Width="14"
+                                                  Height="14"
+                                                  Data="{StaticResource WaipIconCheck}"
+                                                  Foreground="#FFFFFF"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                    </Panel>
+                                </Border>
                             </Border>
                         </Grid>
 
@@ -79,25 +82,28 @@
                                     CornerRadius="15"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Background="{Binding Step2BadgeBackground}"
-                                    BorderBrush="{Binding Step2BadgeBorder}"
-                                    BorderThickness="1.5">
-                                <Panel>
-                                    <TextBlock Text="2"
-                                               IsVisible="{Binding !IsStep2Completed}"
-                                               FontSize="13"
-                                               FontWeight="Bold"
-                                               Foreground="{Binding Step2BadgeForeground}"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
-                                    <PathIcon IsVisible="{Binding IsStep2Completed}"
-                                              Width="14"
-                                              Height="14"
-                                              Data="{StaticResource WaipIconCheck}"
-                                              Foreground="#FFFFFF"
-                                              HorizontalAlignment="Center"
-                                              VerticalAlignment="Center" />
-                                </Panel>
+                                    Background="{DynamicResource SemiColorBackground1}">
+                                <Border CornerRadius="15"
+                                        Background="{Binding Step2BadgeBackground}"
+                                        BorderBrush="{Binding Step2BadgeBorder}"
+                                        BorderThickness="1.5">
+                                    <Panel>
+                                        <TextBlock Text="2"
+                                                   IsVisible="{Binding !IsStep2Completed}"
+                                                   FontSize="13"
+                                                   FontWeight="Bold"
+                                                   Foreground="{Binding Step2BadgeForeground}"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                        <PathIcon IsVisible="{Binding IsStep2Completed}"
+                                                  Width="14"
+                                                  Height="14"
+                                                  Data="{StaticResource WaipIconCheck}"
+                                                  Foreground="#FFFFFF"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                    </Panel>
+                                </Border>
                             </Border>
                         </Grid>
 
@@ -112,15 +118,18 @@
                                     CornerRadius="15"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Background="{Binding Step3BadgeBackground}"
-                                    BorderBrush="{Binding Step3BadgeBorder}"
-                                    BorderThickness="1.5">
-                                <TextBlock Text="3"
-                                           FontSize="13"
-                                           FontWeight="Bold"
-                                           Foreground="{Binding Step3BadgeForeground}"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center" />
+                                    Background="{DynamicResource SemiColorBackground1}">
+                                <Border CornerRadius="15"
+                                        Background="{Binding Step3BadgeBackground}"
+                                        BorderBrush="{Binding Step3BadgeBorder}"
+                                        BorderThickness="1.5">
+                                    <TextBlock Text="3"
+                                               FontSize="13"
+                                               FontWeight="Bold"
+                                               Foreground="{Binding Step3BadgeForeground}"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </Border>
                             </Border>
                         </Grid>
 
@@ -362,7 +371,9 @@
                                               Header="{Binding Loc[Onboarding.Auth.CodeIncorrect]}"
                                               CanClose="False" />
 
+                                    <!-- Windows desktop 5-char PinCode (disabled IME on Ursa PinCode, keyboard-driven) -->
                                     <ContentControl x:Name="PinCodeHost"
+                                                    IsVisible="{Binding IsWindows}"
                                                     HorizontalAlignment="Center">
                                         <u:PinCode x:Name="SteamGuardPinCode"
                                                    Count="5"
@@ -370,6 +381,40 @@
                                                    HorizontalAlignment="Center"
                                                    Complete="OnPinCodeCompleted" />
                                     </ContentControl>
+
+                                    <!-- Android IME-enabled 5-char Steam Guard code input + Paste & Submit ([P0-2]) -->
+                                    <StackPanel IsVisible="{Binding IsAndroid}"
+                                                Spacing="10"
+                                                HorizontalAlignment="Stretch">
+                                        <TextBox x:Name="AndroidGuardCodeBox"
+                                                 MaxLength="5"
+                                                 Watermark="A1B2C"
+                                                 Text="{Binding AndroidGuardCodeInput, Mode=TwoWay}"
+                                                 FontFamily="Cascadia Mono, Consolas, Menlo, monospace"
+                                                 FontSize="24"
+                                                 FontWeight="SemiBold"
+                                                 LetterSpacing="8"
+                                                 TextAlignment="Center"
+                                                 HorizontalContentAlignment="Center"
+                                                 VerticalContentAlignment="Center"
+                                                 MinHeight="52"
+                                                 HorizontalAlignment="Stretch"
+                                                 KeyDown="OnAndroidGuardCodeKeyDown" />
+                                        <TextBlock Text="{Binding Loc[Onboarding.Auth.AndroidCodeHint]}"
+                                                   Classes="WaipCaption"
+                                                   TextAlignment="Center" />
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                            <Button Grid.Column="0"
+                                                    Content="{Binding Loc[Onboarding.Auth.PasteCode]}"
+                                                    Click="OnPasteAndroidGuardCodeClicked" />
+                                            <Button Grid.Column="1"
+                                                    Classes="Primary"
+                                                    HorizontalAlignment="Stretch"
+                                                    Content="{Binding Loc[Onboarding.Auth.SubmitCode]}"
+                                                    IsEnabled="{Binding CanSubmitAndroidGuardCode}"
+                                                    Command="{Binding SubmitAndroidGuardCodeCommand}" />
+                                        </Grid>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -493,9 +538,25 @@
                                 </Grid>
                             </Border>
 
-                            <!-- Android 13-16 Restricted Settings 4-Step Helper Card (Semi CardExpander with wrapping Header) -->
+                            <!-- Android Boot / Update Auto-Resume Toggle ([P1-1]) -->
+                            <Border Classes="WaipSubtleCard">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidAutoStartTitle]}"
+                                                   FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Loc[Onboarding.Step3.AndroidAutoStartDesc]}"
+                                                   Classes="WaipCaption" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1"
+                                                  VerticalAlignment="Center"
+                                                  IsChecked="{Binding AndroidAutoStartEnabled, Mode=TwoWay}" />
+                                </Grid>
+                            </Border>
+
+                            <!-- Android 13-16 Restricted Settings 4-Step Helper Card (auto-expands only when restricted settings likely active [P1-12]) -->
                             <Expander Theme="{StaticResource CardExpander}"
-                                      IsExpanded="True">
+                                      IsExpanded="{Binding AndroidRestrictedSettingsLikely, Mode=TwoWay}">
                                 <Expander.Header>
                                     <TextBlock Text="{Binding Loc[Onboarding.Step3.RestrictedTitle]}"
                                                FontWeight="SemiBold"

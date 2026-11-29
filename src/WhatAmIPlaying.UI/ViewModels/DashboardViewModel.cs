@@ -1,5 +1,6 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
+using System.ComponentModel;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -8,15 +9,17 @@ using WhatAmIPlaying.Core.Ipc;
 using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 
-public sealed partial class DashboardViewModel : ObservableObject
+public sealed partial class DashboardViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly Action<NavPageId> _navigateTo;
     private readonly Action _openAuthOnboarding;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private PrivacyPauseState _privacyPause = PrivacyPauseState.Inactive;
+    private bool _locSubscribed;
 
     public DashboardViewModel(
         IAppController controller,
@@ -31,8 +34,29 @@ public sealed partial class DashboardViewModel : ObservableObject
         _navigateTo = navigateTo;
         _openAuthOnboarding = openAuthOnboarding;
 
-        LocalizationService.Current.PropertyChanged += (_, _) => RaiseLocalizedComputedProperties();
+        _locChangedHandler = (_, _) => RaiseLocalizedComputedProperties();
+        AttachLocalization();
     }
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
     public bool IsAndroid => _platformHost.PlatformKind == PlatformKind.Android;
@@ -41,7 +65,16 @@ public sealed partial class DashboardViewModel : ObservableObject
     private bool _isLoadingSnapshot = true;
 
     [ObservableProperty]
-    private PresenceVisualState _visualState = PresenceVisualState.ConnectedIdle;
+    private PresenceVisualState _visualState = PresenceVisualState.Disconnected;
+
+    [ObservableProperty]
+    private bool _isDaemonRunning = true;
+
+    [ObservableProperty]
+    private bool _isSteamConnected;
+
+    [ObservableProperty]
+    private bool _isStandbySleeping;
 
     [ObservableProperty]
     private string? _activeBroadcastText;
@@ -79,8 +112,8 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty]
     private string _appVersion = "0.1.0";
 
-    public string StateTitle => VisualStatePresentation.GetTitle(VisualState, Loc);
-    public string StateDescription => VisualStatePresentation.GetDescription(VisualState, Loc);
+    public string StateTitle => VisualStatePresentation.GetTitle(VisualState, IsDaemonRunning, IsSignedIn, IsStandbySleeping, Loc);
+    public string StateDescription => VisualStatePresentation.GetDescription(VisualState, IsDaemonRunning, IsSignedIn, IsStandbySleeping, Loc);
     public IBrush StateAccentBrush => VisualStatePresentation.GetAccentBrush(VisualState);
     public IBrush StateSoftBackground => VisualStatePresentation.GetSoftBackgroundBrush(VisualState);
     public string StateIconKey => VisualStatePresentation.GetIconKey(VisualState);
@@ -117,6 +150,9 @@ public sealed partial class DashboardViewModel : ObservableObject
     public void ApplySnapshot(DashboardSnapshot snapshot)
     {
         IsLoadingSnapshot = false;
+        IsDaemonRunning = snapshot.IsDaemonRunning;
+        IsSteamConnected = snapshot.IsSteamConnected;
+        IsStandbySleeping = snapshot.LiveMatch.IsStandbySleeping;
         VisualState = snapshot.VisualState;
         ActiveBroadcastText = snapshot.ActiveBroadcastText;
         ActiveBroadcastTier = snapshot.ActiveBroadcastTier;

@@ -21,8 +21,9 @@ public enum PriorityTier : byte
 }
 
 /// <summary>
-/// Canonical 8-state visual grammar shared across Windows Tray, Android Notification/QS Tile, and Avalonia UI.
-/// Numeric values are wire-stable for IPC and native tray state mapping.
+/// Canonical visual grammar shared across Windows Tray, Android Notification/QS Tile, and Avalonia UI.
+/// Numeric values 0..7 remain wire-stable for IPC and native tray state mapping; Disconnected (8) explicitly
+/// represents signed-out, stopped, standby-sleeping, or not-yet-connected states without misreporting ConnectedIdle.
 /// </summary>
 public enum PresenceVisualState
 {
@@ -33,7 +34,8 @@ public enum PresenceVisualState
     YieldedToPeer = 4,
     PrivacyPaused = 5,
     Reconnecting = 6,
-    AuthExpired = 7
+    AuthExpired = 7,
+    Disconnected = 8
 }
 
 public enum TrackingMode : byte

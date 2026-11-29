@@ -36,6 +36,7 @@ public static class VisualStatePresentation
         PresenceVisualState.PrivacyPaused => PausedBrush,
         PresenceVisualState.Reconnecting => ReconnectingBrush,
         PresenceVisualState.AuthExpired => ExpiredBrush,
+        PresenceVisualState.Disconnected => IdleBrush,
         _ => IdleBrush
     };
 
@@ -49,6 +50,7 @@ public static class VisualStatePresentation
         PresenceVisualState.PrivacyPaused => PausedBgBrush,
         PresenceVisualState.Reconnecting => ReconnectingBgBrush,
         PresenceVisualState.AuthExpired => ExpiredBgBrush,
+        PresenceVisualState.Disconnected => IdleBgBrush,
         _ => IdleBgBrush
     };
 
@@ -62,6 +64,7 @@ public static class VisualStatePresentation
         PresenceVisualState.PrivacyPaused => "WaipIconShieldLock",
         PresenceVisualState.Reconnecting => "SemiIconRefresh",
         PresenceVisualState.AuthExpired => "SemiIconAlertTriangle",
+        PresenceVisualState.Disconnected => "WaipIconRadar",
         _ => "WaipIconRadar"
     };
 
@@ -75,8 +78,30 @@ public static class VisualStatePresentation
         PresenceVisualState.PrivacyPaused => loc["State.PrivacyPaused"],
         PresenceVisualState.Reconnecting => loc["State.Reconnecting"],
         PresenceVisualState.AuthExpired => loc["State.AuthExpired"],
-        _ => loc["State.ConnectedIdle"]
+        PresenceVisualState.Disconnected => loc["State.Disconnected"],
+        _ => loc["State.Disconnected"]
     };
+
+    public static string GetTitle(
+        PresenceVisualState state,
+        bool isDaemonRunning,
+        bool isSignedIn,
+        bool isStandbySleeping,
+        LocalizationService loc)
+    {
+        if (state == PresenceVisualState.Disconnected)
+        {
+            if (!isDaemonRunning)
+                return loc["State.Stopped"];
+            if (!isSignedIn)
+                return loc["State.NotSignedIn"];
+            if (isStandbySleeping)
+                return loc["State.StandbySleeping"];
+            return loc["State.Disconnected"];
+        }
+
+        return GetTitle(state, loc);
+    }
 
     public static string GetDescription(PresenceVisualState state, LocalizationService loc) => state switch
     {
@@ -88,6 +113,28 @@ public static class VisualStatePresentation
         PresenceVisualState.PrivacyPaused => loc["State.Desc.PrivacyPaused"],
         PresenceVisualState.Reconnecting => loc["State.Desc.Reconnecting"],
         PresenceVisualState.AuthExpired => loc["State.Desc.AuthExpired"],
-        _ => loc["State.Desc.ConnectedIdle"]
+        PresenceVisualState.Disconnected => loc["State.Desc.Disconnected"],
+        _ => loc["State.Desc.Disconnected"]
     };
+
+    public static string GetDescription(
+        PresenceVisualState state,
+        bool isDaemonRunning,
+        bool isSignedIn,
+        bool isStandbySleeping,
+        LocalizationService loc)
+    {
+        if (state == PresenceVisualState.Disconnected)
+        {
+            if (!isDaemonRunning)
+                return loc["State.Desc.Stopped"];
+            if (!isSignedIn)
+                return loc["State.Desc.NotSignedIn"];
+            if (isStandbySleeping)
+                return loc["State.Desc.StandbySleeping"];
+            return loc["State.Desc.Disconnected"];
+        }
+
+        return GetDescription(state, loc);
+    }
 }

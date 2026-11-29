@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Irihi.Avalonia.Shared.Contracts;
@@ -10,7 +11,7 @@ using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 using WhatAmIPlaying.UI.Views;
 
-public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogContext
+public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogContext, IDisposable
 {
     public PresetOverrideViewModel(PresetRule preset, RuleOverride? existingOverride, string localizedDefaultName)
     {
@@ -26,6 +27,12 @@ public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogC
         _trackingMode = existingOverride?.TrackingModeOverride ?? preset.TrackingMode;
         _selectedTrackingModeOption = TrackingModeOptions.First(o => o.Value == _trackingMode);
         _enabled = existingOverride?.Enabled ?? true;
+    }
+
+    public void Dispose()
+    {
+        foreach (LocalizedOption<TrackingMode> option in TrackingModeOptions)
+            option.Dispose();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -74,14 +81,16 @@ public sealed partial class PresetOverrideViewModel : ObservableObject, IDialogC
     private void Cancel() => Close();
 }
 
-public sealed partial class PresetItemViewModel : ObservableObject
+public sealed partial class PresetItemViewModel : ObservableObject, IDisposable
 {
     private readonly Func<PresetItemViewModel, bool, Task> _onToggle;
     private readonly Func<PresetItemViewModel, Task> _onCustomize;
     private readonly Func<PresetItemViewModel, Task> _onReset;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private RuleOverride? _override;
     private bool _suppressToggleCallback;
+    private bool _locSubscribed;
 
     public PresetItemViewModel(
         PresetRule preset,
@@ -101,12 +110,33 @@ public sealed partial class PresetItemViewModel : ObservableObject
         _onCustomize = onCustomize;
         _onReset = onReset;
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             OnPropertyChanged(nameof(CategoryLabel));
             OnPropertyChanged(nameof(PlatformLabel));
         };
+        AttachLocalization();
     }
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
     public PresetRule Preset { get; }
@@ -179,16 +209,18 @@ public sealed partial class PresetItemViewModel : ObservableObject
     private Task ResetAsync() => _onReset(this);
 }
 
-public sealed partial class PresetsViewModel : ObservableObject
+public sealed partial class PresetsViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly UiToastService _toastService;
     private readonly UiDialogService _dialogService;
     private readonly Func<bool> _isCompactViewport;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private AppConfig? _appConfig;
     private List<PresetRule> _allPresets = [];
     private HashSet<string> _detectedAppIds = new(StringComparer.OrdinalIgnoreCase);
+    private bool _locSubscribed;
 
     public PresetsViewModel(
         IAppController controller,
@@ -201,10 +233,38 @@ public sealed partial class PresetsViewModel : ObservableObject
         _dialogService = dialogService;
         _isCompactViewport = isCompactViewport;
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(SelectedCategoryLabel));
+        AttachLocalization();
+    }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
         {
-            OnPropertyChanged(nameof(SelectedCategoryLabel));
-        };
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (PresetItemViewModel item in FilteredPresets)
+            item.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (PresetItemViewModel item in FilteredPresets)
+            item.DetachLocalization();
+    }
+
+    public void Dispose()
+    {
+        DetachLocalization();
+        ClearFilteredPresets();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -321,7 +381,7 @@ public sealed partial class PresetsViewModel : ObservableObject
 
     private async Task CustomizePresetAsync(PresetItemViewModel item)
     {
-        var vm = new PresetOverrideViewModel(item.Preset, item.Override, item.LocalizedDefaultName);
+        using var vm = new PresetOverrideViewModel(item.Preset, item.Override, item.LocalizedDefaultName);
         RuleOverride? result = await _dialogService.ShowDrawerAsync<RuleOverride?>(
             new PresetOverrideDrawerView(),
             vm,
@@ -397,9 +457,16 @@ public sealed partial class PresetsViewModel : ObservableObject
         }
     }
 
+    private void ClearFilteredPresets()
+    {
+        foreach (PresetItemViewModel item in FilteredPresets)
+            item.Dispose();
+        FilteredPresets.Clear();
+    }
+
     private void RebuildList()
     {
-        FilteredPresets.Clear();
+        ClearFilteredPresets();
         if (_allPresets.Count == 0)
         {
             VisiblePresetCount = 0;

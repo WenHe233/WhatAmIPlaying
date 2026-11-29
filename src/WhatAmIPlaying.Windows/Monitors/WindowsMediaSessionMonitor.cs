@@ -73,6 +73,9 @@ internal sealed class WindowsMediaSessionMonitor : IMediaSessionMonitor, IDispos
         };
     }
 
+    public void RefreshBinding()
+        => TriggerEvaluation();
+
     public async IAsyncEnumerable<MediaSnapshot?> WatchAsync([EnumeratorCancellation] CancellationToken ct)
     {
         await TryInitializeSmtcAsync(ct).ConfigureAwait(false);

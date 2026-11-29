@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.Services;
 
 using Avalonia.Controls;
+using Irihi.Avalonia.Shared.Contracts;
 using Ursa.Common;
 using Ursa.Controls;
 using Ursa.Controls.Options;
@@ -10,6 +11,7 @@ using Ursa.Controls.Options;
 /// Always passes explicit Control instances (new ...View()) to OverlayDialog and Drawer for NativeAOT safety.
 /// Disables Ursa's overlapping PART_CloseButton/PART_TitleArea and outer ScrollViewer via StyleClass so each
 /// drawer/modal owns its own 3-row header/scroll/footer layout with zero overflow or click swallowing.
+/// Tracks active IDialogContext overlays so Android back navigation cleanly dismisses the topmost modal/drawer ([P1-3]).
 /// </summary>
 public sealed class UiDialogService
 {
@@ -17,7 +19,47 @@ public sealed class UiDialogService
     public const string DrawerStyleClass = "WaipDrawer";
     public const string DialogStyleClass = "WaipDialog";
 
-    public Task<TResult?> ShowDrawerAsync<TResult>(
+    private readonly Lock _activeDialogsLock = new();
+    private readonly List<IDialogContext> _activeDialogs = [];
+
+    public bool HasActiveDialog
+    {
+        get
+        {
+            lock (_activeDialogsLock)
+                return _activeDialogs.Count > 0;
+        }
+    }
+
+    public bool TryCloseTopMost()
+    {
+        IDialogContext? top = null;
+        lock (_activeDialogsLock)
+        {
+            if (_activeDialogs.Count > 0)
+                top = _activeDialogs[^1];
+        }
+
+        if (top is null)
+            return false;
+
+        top.Close();
+        return true;
+    }
+
+    internal void RegisterActiveDialog(IDialogContext context)
+    {
+        lock (_activeDialogsLock)
+            _activeDialogs.Add(context);
+    }
+
+    internal void UnregisterActiveDialog(IDialogContext context)
+    {
+        lock (_activeDialogsLock)
+            _activeDialogs.Remove(context);
+    }
+
+    public async Task<TResult?> ShowDrawerAsync<TResult>(
         Control view,
         object viewModel,
         string? title = null,
@@ -36,10 +78,22 @@ public sealed class UiDialogService
             MaxHeight = isCompactViewport ? 640 : null
         };
 
-        return Drawer.ShowCustomModal<TResult?>(view, viewModel, HostId, options);
+        IDialogContext? ctx = viewModel as IDialogContext;
+        if (ctx is not null)
+            RegisterActiveDialog(ctx);
+
+        try
+        {
+            return await Drawer.ShowCustomModal<TResult?>(view, viewModel, HostId, options);
+        }
+        finally
+        {
+            if (ctx is not null)
+                UnregisterActiveDialog(ctx);
+        }
     }
 
-    public Task<TResult?> ShowModalAsync<TResult>(
+    public async Task<TResult?> ShowModalAsync<TResult>(
         Control view,
         object viewModel,
         string? title = null,
@@ -55,6 +109,18 @@ public sealed class UiDialogService
             Mode = DialogMode.None
         };
 
-        return OverlayDialog.ShowCustomModal<TResult?>(view, viewModel, HostId, options);
+        IDialogContext? ctx = viewModel as IDialogContext;
+        if (ctx is not null)
+            RegisterActiveDialog(ctx);
+
+        try
+        {
+            return await OverlayDialog.ShowCustomModal<TResult?>(view, viewModel, HostId, options);
+        }
+        finally
+        {
+            if (ctx is not null)
+                UnregisterActiveDialog(ctx);
+        }
     }
 }

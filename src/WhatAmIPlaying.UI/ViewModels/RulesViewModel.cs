@@ -1,6 +1,7 @@
 namespace WhatAmIPlaying.UI.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -14,14 +15,16 @@ using WhatAmIPlaying.UI.Localization;
 using WhatAmIPlaying.UI.Services;
 using WhatAmIPlaying.UI.Views;
 
-public sealed partial class RuleListItemViewModel : ObservableObject
+public sealed partial class RuleListItemViewModel : ObservableObject, IDisposable
 {
     private readonly Func<RuleListItemViewModel, bool, Task> _onToggle;
     private readonly Func<RuleListItemViewModel, Task> _onEdit;
     private readonly Func<RuleListItemViewModel, Task> _onDelete;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private Rule _rule;
     private bool _suppressToggleCallback;
+    private bool _locSubscribed;
 
     public RuleListItemViewModel(
         Rule rule,
@@ -35,12 +38,33 @@ public sealed partial class RuleListItemViewModel : ObservableObject
         _onEdit = onEdit;
         _onDelete = onDelete;
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) =>
         {
             OnPropertyChanged(nameof(TierLabel));
             OnPropertyChanged(nameof(PlatformLabel));
         };
+        AttachLocalization();
     }
+
+    public void AttachLocalization()
+    {
+        if (_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
+    }
+
+    public void DetachLocalization()
+    {
+        if (!_locSubscribed)
+            return;
+
+        LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+        _locSubscribed = false;
+    }
+
+    public void Dispose() => DetachLocalization();
 
     public LocalizationService Loc => LocalizationService.Current;
     public Rule Rule => _rule;
@@ -145,14 +169,16 @@ public sealed partial class SelectableAppItemViewModel : ObservableObject
 /// 128 B UTF-8 / 64 grapheme meter, localized ComboBox options (zero EnumSelector / zero PlatformKind.Unknown),
 /// and Steam Friends Preview card.
 /// </summary>
-public sealed partial class RuleEditorViewModel : ObservableObject, IDialogContext
+public sealed partial class RuleEditorViewModel : ObservableObject, IDialogContext, IDisposable
 {
     private static readonly SafeRegexCompiler RegexCompiler = new();
 
     private readonly string _ruleId;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
     private bool _hasInteractedWithTarget;
     private bool _hasAttemptedSave;
     private bool _isInitializing;
+    private bool _locSubscribed;
 
     public RuleEditorViewModel(Rule? existing, PlatformKind defaultPlatform, string? prefillPlatformId = null, string? prefillDisplay = null)
     {
@@ -194,8 +220,24 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
 
         _isInitializing = false;
 
-        LocalizationService.Current.PropertyChanged += (_, _) => RecomputePreviewAndValidation();
+        _locChangedHandler = (_, _) => RecomputePreviewAndValidation();
+        LocalizationService.Current.PropertyChanged += _locChangedHandler;
+        _locSubscribed = true;
         RecomputePreviewAndValidation();
+    }
+
+    public void Dispose()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (LocalizedOption<PlatformKind> option in PlatformOptions)
+            option.Dispose();
+        foreach (LocalizedOption<TrackingMode> option in TrackingModeOptions)
+            option.Dispose();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -488,17 +530,19 @@ public sealed partial class RuleEditorViewModel : ObservableObject, IDialogConte
     }
 }
 
-public sealed partial class RulesViewModel : ObservableObject
+public sealed partial class RulesViewModel : ObservableObject, IDisposable
 {
     private readonly IAppController _controller;
     private readonly IPlatformUiHost _platformHost;
     private readonly UiToastService _toastService;
     private readonly UiDialogService _dialogService;
     private readonly Func<bool> _isCompactViewport;
+    private readonly PropertyChangedEventHandler _locChangedHandler;
 
     private AppConfig? _appConfig;
     private List<Rule> _allRules = [];
     private List<SelectableApp> _allApps = [];
+    private bool _locSubscribed;
 
     public RulesViewModel(
         IAppController controller,
@@ -513,10 +557,38 @@ public sealed partial class RulesViewModel : ObservableObject
         _dialogService = dialogService;
         _isCompactViewport = isCompactViewport;
 
-        LocalizationService.Current.PropertyChanged += (_, _) =>
+        _locChangedHandler = (_, _) => OnPropertyChanged(nameof(LauncherFilteredSummary));
+        AttachLocalization();
+    }
+
+    public void AttachLocalization()
+    {
+        if (!_locSubscribed)
         {
-            OnPropertyChanged(nameof(LauncherFilteredSummary));
-        };
+            LocalizationService.Current.PropertyChanged += _locChangedHandler;
+            _locSubscribed = true;
+        }
+
+        foreach (RuleListItemViewModel item in FilteredRules)
+            item.AttachLocalization();
+    }
+
+    public void DetachLocalization()
+    {
+        if (_locSubscribed)
+        {
+            LocalizationService.Current.PropertyChanged -= _locChangedHandler;
+            _locSubscribed = false;
+        }
+
+        foreach (RuleListItemViewModel item in FilteredRules)
+            item.DetachLocalization();
+    }
+
+    public void Dispose()
+    {
+        DetachLocalization();
+        ClearFilteredRules();
     }
 
     public LocalizationService Loc => LocalizationService.Current;
@@ -579,7 +651,7 @@ public sealed partial class RulesViewModel : ObservableObject
 
     private async Task OpenRuleEditorAsync(Rule? existing, string? prefillPlatformId, string? prefillDisplay)
     {
-        var editorVm = new RuleEditorViewModel(existing, _platformHost.PlatformKind, prefillPlatformId, prefillDisplay);
+        using var editorVm = new RuleEditorViewModel(existing, _platformHost.PlatformKind, prefillPlatformId, prefillDisplay);
         Rule? result = await _dialogService.ShowDrawerAsync<Rule?>(
             new RuleEditorDrawerView(),
             editorVm,
@@ -683,9 +755,16 @@ public sealed partial class RulesViewModel : ObservableObject
         }
     }
 
+    private void ClearFilteredRules()
+    {
+        foreach (RuleListItemViewModel item in FilteredRules)
+            item.Dispose();
+        FilteredRules.Clear();
+    }
+
     private void RebuildRuleList()
     {
-        FilteredRules.Clear();
+        ClearFilteredRules();
         string query = RuleSearchText.Trim();
 
         foreach (Rule rule in _allRules.OrderByDescending(r => r.Tier).ThenBy(r => r.DisplayTemplate, StringComparer.OrdinalIgnoreCase))
