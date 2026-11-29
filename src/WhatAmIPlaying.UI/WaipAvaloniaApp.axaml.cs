@@ -50,6 +50,17 @@ public partial class WaipAvaloniaApp : Application
     public static void ApplyLanguage(string? languageCode)
         => LocalizationService.Current.SetLanguage(languageCode);
 
+    public static void ApplyTheme(string? themeName)
+    {
+        ThemeVariant variant = LocalDeviceConfig.NormalizeUiTheme(themeName) switch
+        {
+            "Light" => ThemeVariant.Light,
+            "Dark" => ThemeVariant.Dark,
+            _ => ThemeVariant.Default
+        };
+        ApplyThemeVariant(variant);
+    }
+
     public static void ApplyThemeVariant(ThemeVariant variant)
     {
         if (Current is { } app)

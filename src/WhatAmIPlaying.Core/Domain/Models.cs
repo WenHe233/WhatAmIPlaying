@@ -307,7 +307,8 @@ public sealed record LocalDeviceConfig(
     bool EnableNetEaseFallback = false,
     bool EnableFoobar2000Fallback = false,
     bool EnableLxMusicFallback = false,
-    WindowBounds? LastWindowBounds = null
+    WindowBounds? LastWindowBounds = null,
+    string UiTheme = "Default"
 )
 {
     public const int CurrentLocalSchemaVersion = 1;
@@ -328,13 +329,23 @@ public sealed record LocalDeviceConfig(
             EnableNetEaseFallback: false,
             EnableFoobar2000Fallback: false,
             EnableLxMusicFallback: false,
-            LastWindowBounds: null
+            LastWindowBounds: null,
+            UiTheme: "Default"
         );
 
     public LocalDeviceConfig WithClampedTimings() =>
         this with
         {
-            MediaPauseGraceMs = Math.Clamp(MediaPauseGraceMs, 15_000, 180_000)
+            MediaPauseGraceMs = Math.Clamp(MediaPauseGraceMs, 15_000, 180_000),
+            UiTheme = NormalizeUiTheme(UiTheme)
+        };
+
+    public static string NormalizeUiTheme(string? uiTheme) =>
+        uiTheme?.Trim() switch
+        {
+            string s when string.Equals(s, "Light", StringComparison.OrdinalIgnoreCase) => "Light",
+            string s when string.Equals(s, "Dark", StringComparison.OrdinalIgnoreCase) => "Dark",
+            _ => "Default"
         };
 }
 

@@ -17,7 +17,6 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
     private readonly Context _appContext;
     private readonly AndroidOemHealthService _healthService;
     private readonly IConfigStore _configStore;
-    private readonly Func<IAppController> _getController;
 
     private readonly Lock _activityLock = new();
     private WeakReference<MainActivity>? _currentActivity;
@@ -31,7 +30,7 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
         _appContext = appContext ?? throw new ArgumentNullException(nameof(appContext));
         _healthService = healthService ?? throw new ArgumentNullException(nameof(healthService));
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
-        _getController = getController ?? throw new ArgumentNullException(nameof(getController));
+        ArgumentNullException.ThrowIfNull(getController);
     }
 
     public PlatformKind PlatformKind => PlatformKind.Android;
@@ -139,11 +138,6 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
     public Task<IReadOnlyList<ConfigBackupEntry>> ListLocalBackupsAsync(CancellationToken ct = default)
         => _configStore.ListAppConfigBackupsAsync(ct);
 
-    public async Task<AppConfig?> RestoreLocalBackupAsync(string backupId, CancellationToken ct = default)
-    {
-        AppConfig? restored = await _configStore.RestoreAppConfigBackupAsync(backupId, ct).ConfigureAwait(false);
-        if (restored is not null)
-            await _getController().SaveAppConfigAsync(restored, ct).ConfigureAwait(false);
-        return restored;
-    }
+    public Task<AppConfig?> RestoreLocalBackupAsync(string backupId, CancellationToken ct = default)
+        => _configStore.RestoreAppConfigBackupAsync(backupId, ct);
 }

@@ -63,10 +63,23 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         WaipApplication.TryStartPresenceService(this, restoreDismissedNotice: true);
 
         // [P0-6] On both first launch and swipe-away re-entry (process stayed alive via PresenceSyncService),
-        // create a fresh detach-safe MainShellView bound to the singleton LocalAppController & AndroidPlatformUiHost.
+        // restore persisted language & theme before creating a fresh detach-safe MainShellView.
         if (Avalonia.Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView
             && singleView.MainView is null)
         {
+            try
+            {
+                Core.Domain.LocalDeviceConfig initialLocalConfig = WaipApplication.ConfigStore
+                    .LoadLocalDeviceConfigAsync(CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+                WaipAvaloniaApp.ApplyLanguage(initialLocalConfig.UiLanguage);
+                WaipAvaloniaApp.ApplyTheme(initialLocalConfig.UiTheme);
+            }
+            catch
+            {
+            }
+
             singleView.MainView = WaipAvaloniaApp.CreateRootView(
                 WaipApplication.Controller,
                 WaipApplication.PlatformUiHost);

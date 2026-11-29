@@ -72,9 +72,10 @@ internal static class AvaloniaUiSubprocessHost
 
         builder.SetupWithLifetime(lifetime);
 
-        // Apply persisted UI language before constructing root shell views (prevents frame-0 language flash
+        // Apply persisted UI language and theme before constructing root shell views (prevents frame-0 flash
         // and guarantees LocalizationService active table is initialized prior to ViewModel creation).
         WaipAvaloniaApp.ApplyLanguage(initialLocalConfig?.UiLanguage);
+        WaipAvaloniaApp.ApplyTheme(initialLocalConfig?.UiTheme);
 
         Window? mainWindow = null;
         var platformHost = new WindowsPlatformUiHost(() => mainWindow);
