@@ -11,18 +11,27 @@ using WhatAmIPlaying.Core.Sanitization;
 namespace WhatAmIPlaying.Android.Monitors;
 
 /// <summary>
-/// Android screen-off &amp; standby idle state monitor implementing unified [P1-4] semantics:
+/// Android screen-off &amp; standby idle state monitor implementing unified [P1-4], [P0-7], and [P1-9] semantics:
 /// - ACTION_SCREEN_OFF -> emits IdleReason.ScreenOff (NEVER SessionLocked!) for 0..60s grace &amp; pauses UsageStats at 0 Hz.
+/// - Tracks screen-off elapsed duration via SystemClock.ElapsedRealtime() + AlarmManager ElapsedRealtimeWakeup
+///   so CPU deep sleep never freezes the 60s grace window or 28s opt-in screen-off music heartbeats.
 /// - At 60s -> emits IdleReason.ScreenOffMediaOnly ONLY if ScreenOffMusicContinuity &amp;&amp; IsIgnoringBatteryOptimizations &amp;&amp; mediaPlaying;
 ///   otherwise emits IdleReason.StandbySleeping (~0% overnight battery drain).
-/// - ACTION_USER_PRESENT -> immediately emits IdleReason.Active and wakes UsageStats &amp; Steam CM reconnect.
-/// - Provides short timed 3_000ms PARTIAL_WAKE_LOCK helper for opt-in screen-off music heartbeats.
+/// - ACTION_USER_PRESENT -> immediately emits IdleReason.Active, cancels alarms, releases pulse wake lock, and wakes UsageStats &amp; Steam CM reconnect.
+/// - Provides <see cref="PulseTimedWakeLock"/> (hardware-timed non-refcounted PARTIAL_WAKE_LOCK &lt;= 3000ms) invoked strictly outside _stateLock
+///   for opt-in screen-off music heartbeats and continuous track changes.
 /// </summary>
 public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 {
     public static readonly TimeSpan ScreenOffGraceDuration = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan OptInMusicHeartbeatInterval = TimeSpan.FromSeconds(28);
     public const int MaxTimedWakeLockMs = 3_000;
+
+    private const string ActionScreenOffGraceAlarm = "io.github.wenhe233.whatamiplaying.internal.SCREEN_OFF_GRACE_ALARM";
+    private const string ActionMusicHeartbeatAlarm = "io.github.wenhe233.whatamiplaying.internal.MUSIC_HEARTBEAT_ALARM";
+    private const int RequestCodeGraceAlarm = 4101;
+    private const int RequestCodeHeartbeatAlarm = 4102;
+    private const long HeartbeatDedupMinGapMs = 10_000L;
 
     private readonly Context _context;
     private readonly TimeProvider _time;
@@ -32,9 +41,11 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     private readonly DiagnosticRingBuffer? _diagnostics;
     private readonly PowerManager? _powerManager;
     private readonly KeyguardManager? _keyguardManager;
+    private readonly AlarmManager? _alarmManager;
     private readonly string _packageName;
 
     private readonly Lock _stateLock = new();
+    private readonly Lock _wakeLockSync = new();
     private readonly Channel<IdleState> _channel = Channel.CreateBounded<IdleState>(new BoundedChannelOptions(16)
     {
         FullMode = BoundedChannelFullMode.DropOldest,
@@ -43,12 +54,16 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     });
 
     private ScreenStateBroadcastReceiver? _receiver;
+    private IdleAlarmBroadcastReceiver? _alarmReceiver;
+    private PowerManager.WakeLock? _pulseWakeLock;
     private ITimer? _screenOffGraceTimer;
     private ITimer? _mediaPauseGraceTimer;
     private ITimer? _optInHeartbeatTimer;
     private bool _isScreenOff;
+    private bool _screenOffGracePending;
     private bool _isInScreenOffMediaOnly;
-    private long _screenOffSinceTs;
+    private long _screenOffSinceElapsedMs;
+    private long _lastHeartbeatElapsedMs;
     private bool _receiverRegistered;
     private bool _disposed;
 
@@ -69,9 +84,11 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
         _powerManager = context.GetSystemService(Context.PowerService) as PowerManager;
         _keyguardManager = context.GetSystemService(Context.KeyguardService) as KeyguardManager;
+        _alarmManager = context.GetSystemService(Context.AlarmService) as AlarmManager;
         _packageName = context.PackageName ?? string.Empty;
 
         _mediaMonitor.PlaybackActiveChanged += OnMediaPlaybackActiveChanged;
+        _mediaMonitor.MediaTrackOrPlaybackChanged += OnMediaTrackOrPlaybackChanged;
     }
 
     public async IAsyncEnumerable<IdleState> WatchAsync([EnumeratorCancellation] CancellationToken ct)
@@ -96,8 +113,42 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     }
 
     /// <summary>
-    /// Acquires a short timed PARTIAL_WAKE_LOCK (capped strictly at 3_000ms) around opt-in screen-off
-    /// music heartbeats or track-change dispatches, always releasing in finally.
+    /// Acquires a hardware-timed non-reference-counted PARTIAL_WAKE_LOCK (strictly &lt;= 3_000ms)
+    /// that stays held across async SteamKit2 socket flushes until Android's hardware timeout expires
+    /// (or explicit release on screen unlock / Dispose). Always invoked OUTSIDE _stateLock ([P0-7]).
+    /// </summary>
+    public void PulseTimedWakeLock(string tag, int timeoutMs = MaxTimedWakeLockMs)
+    {
+        if (_disposed || _powerManager is null)
+            return;
+
+        int boundedTimeoutMs = Math.Clamp(timeoutMs, 500, MaxTimedWakeLockMs);
+        lock (_wakeLockSync)
+        {
+            if (_disposed)
+                return;
+
+            try
+            {
+                if (_pulseWakeLock is null)
+                {
+                    _pulseWakeLock = _powerManager.NewWakeLock(
+                        WakeLockFlags.Partial,
+                        $"WhatAmIPlaying:{(string.IsNullOrWhiteSpace(tag) ? "TimedPulse" : tag)}");
+                    _pulseWakeLock?.SetReferenceCounted(false);
+                }
+
+                _pulseWakeLock?.Acquire(boundedTimeoutMs);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// Acquires a short timed PARTIAL_WAKE_LOCK (capped strictly at 3_000ms) around bounded async work,
+    /// always releasing in finally.
     /// </summary>
     public async Task RunWithTimedWakeLockAsync(string tag, Func<Task> work, int timeoutMs = MaxTimedWakeLockMs)
     {
@@ -118,26 +169,12 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         }
         finally
         {
-            if (wakeLock is not null)
-            {
-                try
-                {
-                    if (wakeLock.IsHeld)
-                        wakeLock.Release();
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    wakeLock.Dispose();
-                }
-            }
+            ReleaseAndDisposeWakeLock(wakeLock);
         }
     }
 
     /// <summary>
-    /// Synchronous short timed PARTIAL_WAKE_LOCK helper (capped at 3_000ms) for quick non-async wakeful operations.
+    /// Synchronous short timed PARTIAL_WAKE_LOCK helper (capped at 3_000ms) for bounded synchronous operations.
     /// </summary>
     public void RunWithTimedWakeLock(string tag, Action work, int timeoutMs = MaxTimedWakeLockMs)
     {
@@ -158,20 +195,61 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         }
         finally
         {
-            if (wakeLock is not null)
+            ReleaseAndDisposeWakeLock(wakeLock);
+        }
+    }
+
+    private void ReleasePulseWakeLock(bool dispose = false)
+    {
+        lock (_wakeLockSync)
+        {
+            if (_pulseWakeLock is null)
+                return;
+
+            try
+            {
+                if (_pulseWakeLock.IsHeld)
+                    _pulseWakeLock.Release();
+            }
+            catch
+            {
+            }
+
+            if (dispose)
             {
                 try
                 {
-                    if (wakeLock.IsHeld)
-                        wakeLock.Release();
+                    _pulseWakeLock.Dispose();
                 }
                 catch
                 {
                 }
-                finally
-                {
-                    wakeLock.Dispose();
-                }
+                _pulseWakeLock = null;
+            }
+        }
+    }
+
+    private static void ReleaseAndDisposeWakeLock(PowerManager.WakeLock? wakeLock)
+    {
+        if (wakeLock is null)
+            return;
+
+        try
+        {
+            if (wakeLock.IsHeld)
+                wakeLock.Release();
+        }
+        catch
+        {
+        }
+        finally
+        {
+            try
+            {
+                wakeLock.Dispose();
+            }
+            catch
+            {
             }
         }
     }
@@ -188,8 +266,14 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             filter.AddAction(Intent.ActionScreenOff);
             filter.AddAction(Intent.ActionScreenOn);
             filter.AddAction(Intent.ActionUserPresent);
-
             ContextCompat.RegisterReceiver(_context, _receiver, filter, ContextCompat.ReceiverNotExported);
+
+            _alarmReceiver = new IdleAlarmBroadcastReceiver(this);
+            using var alarmFilter = new IntentFilter();
+            alarmFilter.AddAction(ActionScreenOffGraceAlarm);
+            alarmFilter.AddAction(ActionMusicHeartbeatAlarm);
+            ContextCompat.RegisterReceiver(_context, _alarmReceiver, alarmFilter, ContextCompat.ReceiverNotExported);
+
             _receiverRegistered = true;
         }
     }
@@ -197,6 +281,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     internal void OnScreenOffOrLocked()
     {
         IdleState? toEmit = null;
+        long graceTriggerAtElapsedMs = 0;
 
         lock (_stateLock)
         {
@@ -204,8 +289,10 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 return;
 
             _isScreenOff = true;
+            _screenOffGracePending = true;
             _isInScreenOffMediaOnly = false;
-            _screenOffSinceTs = _time.GetTimestamp();
+            _screenOffSinceElapsedMs = SystemClock.ElapsedRealtime();
+            _lastHeartbeatElapsedMs = 0;
 
             CancelTimerLocked(ref _screenOffGraceTimer);
             CancelTimerLocked(ref _mediaPauseGraceTimer);
@@ -216,12 +303,15 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 IsIdle: true,
                 Reason: IdleReason.ScreenOff,
                 IdleDuration: TimeSpan.Zero,
-                MonotonicTimestamp: _screenOffSinceTs);
+                MonotonicTimestamp: _time.GetTimestamp());
 
             _screenOffGraceTimer = _time.CreateTimer(
                 OnScreenOffGraceExpired, null, ScreenOffGraceDuration, Timeout.InfiniteTimeSpan);
+            graceTriggerAtElapsedMs = _screenOffSinceElapsedMs + (long)ScreenOffGraceDuration.TotalMilliseconds;
         }
 
+        ScheduleWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm, graceTriggerAtElapsedMs);
+        CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
         _activityMonitor.SignalScreenStateChanged(false);
 
         if (toEmit is not null)
@@ -245,7 +335,9 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
 
             bool wasOff = _isScreenOff;
             _isScreenOff = false;
+            _screenOffGracePending = false;
             _isInScreenOffMediaOnly = false;
+            _lastHeartbeatElapsedMs = 0;
 
             CancelTimerLocked(ref _screenOffGraceTimer);
             CancelTimerLocked(ref _mediaPauseGraceTimer);
@@ -255,60 +347,108 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 toEmit = IdleState.CreateActive(_time.GetTimestamp());
         }
 
+        CancelWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm);
+        CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
+        ReleasePulseWakeLock();
         _activityMonitor.SignalScreenStateChanged(true);
 
         if (toEmit is not null)
             _channel.Writer.TryWrite(toEmit);
     }
 
+    internal void HandleAlarmTriggered(string action)
+    {
+        if (action == ActionScreenOffGraceAlarm)
+        {
+            OnScreenOffGraceExpired(null);
+        }
+        else if (action == ActionMusicHeartbeatAlarm)
+        {
+            OnOptInMusicHeartbeatTick(null);
+        }
+    }
+
     private void OnScreenOffGraceExpired(object? _)
     {
         IdleState? toEmit = null;
+        long rescheduleGraceAtElapsedMs = 0;
+        long nextHeartbeatAtElapsedMs = 0;
+        bool cancelGraceAlarm = false;
 
         lock (_stateLock)
         {
-            if (_disposed || !_isScreenOff)
+            if (_disposed || !_isScreenOff || !_screenOffGracePending)
                 return;
 
-            CancelTimerLocked(ref _screenOffGraceTimer);
-            long nowTs = _time.GetTimestamp();
-            TimeSpan elapsed = _time.GetElapsedTime(_screenOffSinceTs);
-            if (elapsed < ScreenOffGraceDuration)
-                elapsed = ScreenOffGraceDuration;
+            long nowElapsedMs = SystemClock.ElapsedRealtime();
+            long elapsedMs = Math.Max(0, nowElapsedMs - _screenOffSinceElapsedMs);
+            long graceRequiredMs = (long)ScreenOffGraceDuration.TotalMilliseconds;
 
-            LocalDeviceConfig local = _getLocalConfig();
-            bool batteryExempt = _powerManager?.IsIgnoringBatteryOptimizations(_packageName) ?? false;
-            bool mediaPlaying = _mediaMonitor.IsCurrentlyPlaying;
-            bool inDoze = _powerManager?.IsDeviceIdleMode ?? false;
-
-            if (local.ScreenOffMusicContinuity && local.MediaSyncEnabled && batteryExempt && mediaPlaying && !inDoze)
+            if (elapsedMs + 1_000L < graceRequiredMs)
             {
-                _isInScreenOffMediaOnly = true;
-                toEmit = new IdleState(
-                    IsIdle: true,
-                    Reason: IdleReason.ScreenOffMediaOnly,
-                    IdleDuration: elapsed,
-                    MonotonicTimestamp: nowTs);
-
-                _optInHeartbeatTimer = _time.CreateTimer(
-                    OnOptInMusicHeartbeatTick,
+                long remainingMs = graceRequiredMs - elapsedMs;
+                CancelTimerLocked(ref _screenOffGraceTimer);
+                _screenOffGraceTimer = _time.CreateTimer(
+                    OnScreenOffGraceExpired,
                     null,
-                    OptInMusicHeartbeatInterval,
-                    OptInMusicHeartbeatInterval);
-
-                _diagnostics?.Record(DiagnosticLevel.Info, "Monitor", "SCREEN_OFF_MEDIA_ONLY",
-                    "60s screen-off grace elapsed with opt-in music continuity active; keeping Tier 1 Media only.");
+                    TimeSpan.FromMilliseconds(remainingMs),
+                    Timeout.InfiniteTimeSpan);
+                rescheduleGraceAtElapsedMs = nowElapsedMs + remainingMs;
             }
             else
             {
-                _isInScreenOffMediaOnly = false;
-                toEmit = new IdleState(
-                    IsIdle: true,
-                    Reason: IdleReason.StandbySleeping,
-                    IdleDuration: elapsed,
-                    MonotonicTimestamp: nowTs);
+                _screenOffGracePending = false;
+                cancelGraceAlarm = true;
+                CancelTimerLocked(ref _screenOffGraceTimer);
+
+                long nowTs = _time.GetTimestamp();
+                TimeSpan elapsed = TimeSpan.FromMilliseconds(Math.Max(elapsedMs, graceRequiredMs));
+
+                LocalDeviceConfig local = _getLocalConfig();
+                bool batteryExempt = _powerManager?.IsIgnoringBatteryOptimizations(_packageName) ?? false;
+                bool mediaPlaying = _mediaMonitor.IsCurrentlyPlaying;
+                bool inDoze = _powerManager?.IsDeviceIdleMode ?? false;
+
+                if (local.ScreenOffMusicContinuity && local.MediaSyncEnabled && batteryExempt && mediaPlaying && !inDoze)
+                {
+                    _isInScreenOffMediaOnly = true;
+                    _lastHeartbeatElapsedMs = nowElapsedMs;
+                    toEmit = new IdleState(
+                        IsIdle: true,
+                        Reason: IdleReason.ScreenOffMediaOnly,
+                        IdleDuration: elapsed,
+                        MonotonicTimestamp: nowTs);
+
+                    _optInHeartbeatTimer = _time.CreateTimer(
+                        OnOptInMusicHeartbeatTick,
+                        null,
+                        OptInMusicHeartbeatInterval,
+                        Timeout.InfiniteTimeSpan);
+                    nextHeartbeatAtElapsedMs = nowElapsedMs + (long)OptInMusicHeartbeatInterval.TotalMilliseconds;
+
+                    _diagnostics?.Record(DiagnosticLevel.Info, "Monitor", "SCREEN_OFF_MEDIA_ONLY",
+                        "60s screen-off grace elapsed with opt-in music continuity active; keeping Tier 1 Media only.");
+                }
+                else
+                {
+                    _isInScreenOffMediaOnly = false;
+                    toEmit = new IdleState(
+                        IsIdle: true,
+                        Reason: IdleReason.StandbySleeping,
+                        IdleDuration: elapsed,
+                        MonotonicTimestamp: nowTs);
+                }
             }
         }
+
+        if (rescheduleGraceAtElapsedMs > 0)
+            ScheduleWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm, rescheduleGraceAtElapsedMs);
+
+        if (cancelGraceAlarm)
+            CancelWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm);
+
+        if (nextHeartbeatAtElapsedMs > 0)
+            ScheduleWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm, nextHeartbeatAtElapsedMs);
 
         if (toEmit is not null)
             _channel.Writer.TryWrite(toEmit);
@@ -324,8 +464,6 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             if (isPlaying)
             {
                 CancelTimerLocked(ref _mediaPauseGraceTimer);
-                // Short timed wake lock to ensure track change dispatch completes smoothly while screen off
-                RunWithTimedWakeLock("MediaTrackDispatch", static () => { }, MaxTimedWakeLockMs);
             }
             else if (_mediaPauseGraceTimer is null)
             {
@@ -337,6 +475,27 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                     Timeout.InfiniteTimeSpan);
             }
         }
+    }
+
+    private void OnMediaTrackOrPlaybackChanged(MediaSnapshot? snapshot)
+    {
+        bool shouldPulse = false;
+        lock (_stateLock)
+        {
+            if (_disposed || !_isScreenOff || !_isInScreenOffMediaOnly)
+                return;
+
+            if (snapshot is { IsPlaying: true })
+            {
+                CancelTimerLocked(ref _mediaPauseGraceTimer);
+                shouldPulse = true;
+            }
+        }
+
+        // [P0-7] Pulse hardware-timed WakeLock strictly OUTSIDE _stateLock so continuous track changes
+        // (true -> true) flush Steam presence updates smoothly while screen is off.
+        if (shouldPulse)
+            PulseTimedWakeLock("MediaTrackDispatch", MaxTimedWakeLockMs);
     }
 
     private void OnScreenOffMediaPauseExpired(object? _)
@@ -356,26 +515,38 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             CancelTimerLocked(ref _optInHeartbeatTimer);
 
             long nowTs = _time.GetTimestamp();
+            TimeSpan elapsed = GetCurrentScreenOffElapsedLocked();
             toEmit = new IdleState(
                 IsIdle: true,
                 Reason: IdleReason.StandbySleeping,
-                IdleDuration: _time.GetElapsedTime(_screenOffSinceTs),
+                IdleDuration: elapsed,
                 MonotonicTimestamp: nowTs);
         }
 
         if (toEmit is not null)
+        {
+            CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
+            ReleasePulseWakeLock();
             _channel.Writer.TryWrite(toEmit);
+        }
     }
 
     private void OnOptInMusicHeartbeatTick(object? _)
     {
-        bool shouldPulse;
+        long nowElapsedMs = SystemClock.ElapsedRealtime();
+        bool shouldEvaluate;
         lock (_stateLock)
         {
-            shouldPulse = !_disposed && _isScreenOff && _isInScreenOffMediaOnly;
+            shouldEvaluate = !_disposed && _isScreenOff && _isInScreenOffMediaOnly;
+            if (shouldEvaluate && _lastHeartbeatElapsedMs > 0
+                && nowElapsedMs - _lastHeartbeatElapsedMs < HeartbeatDedupMinGapMs)
+            {
+                // Deduplicate when fallback timer and AlarmManager wakeup fire close together
+                return;
+            }
         }
 
-        if (!shouldPulse)
+        if (!shouldEvaluate)
             return;
 
         // If OEM forced Deep Doze or user revoked battery exemption, drop cleanly to StandbySleeping
@@ -383,7 +554,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
         bool inDoze = _powerManager?.IsDeviceIdleMode ?? false;
         LocalDeviceConfig local = _getLocalConfig();
 
-        if (!local.ScreenOffMusicContinuity || !batteryExempt || inDoze)
+        if (!local.ScreenOffMusicContinuity || !local.MediaSyncEnabled || !batteryExempt || inDoze)
         {
             IdleState? standby = null;
             lock (_stateLock)
@@ -396,18 +567,109 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                     standby = new IdleState(
                         IsIdle: true,
                         Reason: IdleReason.StandbySleeping,
-                        IdleDuration: _time.GetElapsedTime(_screenOffSinceTs),
+                        IdleDuration: GetCurrentScreenOffElapsedLocked(),
                         MonotonicTimestamp: _time.GetTimestamp());
                 }
             }
 
             if (standby is not null)
+            {
+                CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
+                ReleasePulseWakeLock();
                 _channel.Writer.TryWrite(standby);
+            }
             return;
         }
 
-        // Briefly hold a timed 3_000ms PARTIAL_WAKE_LOCK so SteamKit2's async heartbeat socket flush isn't frozen
-        RunWithTimedWakeLock("MusicHeartbeat", static () => { }, MaxTimedWakeLockMs);
+        long nextHeartbeatAtElapsedMs = 0;
+        lock (_stateLock)
+        {
+            if (_disposed || !_isScreenOff || !_isInScreenOffMediaOnly)
+                return;
+
+            _lastHeartbeatElapsedMs = nowElapsedMs;
+            CancelTimerLocked(ref _optInHeartbeatTimer);
+            _optInHeartbeatTimer = _time.CreateTimer(
+                OnOptInMusicHeartbeatTick,
+                null,
+                OptInMusicHeartbeatInterval,
+                Timeout.InfiniteTimeSpan);
+            nextHeartbeatAtElapsedMs = nowElapsedMs + (long)OptInMusicHeartbeatInterval.TotalMilliseconds;
+        }
+
+        if (nextHeartbeatAtElapsedMs > 0)
+            ScheduleWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm, nextHeartbeatAtElapsedMs);
+
+        // [P0-7] Hardware-timed 3_000ms PARTIAL_WAKE_LOCK so SteamKit2's async heartbeat socket flush isn't frozen
+        PulseTimedWakeLock("MusicHeartbeat", MaxTimedWakeLockMs);
+    }
+
+    private TimeSpan GetCurrentScreenOffElapsedLocked()
+    {
+        long elapsedMs = Math.Max(0, SystemClock.ElapsedRealtime() - _screenOffSinceElapsedMs);
+        return TimeSpan.FromMilliseconds(elapsedMs);
+    }
+
+    private void ScheduleWakeupAlarm(string action, int requestCode, long triggerAtElapsedMs)
+    {
+        if (_disposed || _alarmManager is null)
+            return;
+
+        PendingIntent? pending = BuildAlarmPendingIntent(action, requestCode, createIfMissing: true);
+        if (pending is null)
+            return;
+
+        try
+        {
+            _alarmManager.SetAndAllowWhileIdle(AlarmType.ElapsedRealtimeWakeup, triggerAtElapsedMs, pending);
+        }
+        catch
+        {
+            try
+            {
+                _alarmManager.Set(AlarmType.ElapsedRealtimeWakeup, triggerAtElapsedMs, pending);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void CancelWakeupAlarm(string action, int requestCode)
+    {
+        if (_alarmManager is null)
+            return;
+
+        try
+        {
+            PendingIntent? pending = BuildAlarmPendingIntent(action, requestCode, createIfMissing: false);
+            if (pending is not null)
+            {
+                _alarmManager.Cancel(pending);
+                pending.Cancel();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private PendingIntent? BuildAlarmPendingIntent(string action, int requestCode, bool createIfMissing)
+    {
+        try
+        {
+            using var intent = new Intent(action);
+            if (!string.IsNullOrEmpty(_packageName))
+                intent.SetPackage(_packageName);
+
+            PendingIntentFlags flags = PendingIntentFlags.Immutable
+                | (createIfMissing ? PendingIntentFlags.UpdateCurrent : PendingIntentFlags.NoCreate);
+            return PendingIntent.GetBroadcast(_context, requestCode, intent, flags);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static void CancelTimerLocked(ref ITimer? timer)
@@ -422,6 +684,7 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
     public void Dispose()
     {
         ScreenStateBroadcastReceiver? receiverToUnregister = null;
+        IdleAlarmBroadcastReceiver? alarmReceiverToUnregister = null;
         lock (_stateLock)
         {
             if (_disposed)
@@ -432,14 +695,22 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             CancelTimerLocked(ref _mediaPauseGraceTimer);
             CancelTimerLocked(ref _optInHeartbeatTimer);
 
-            if (_receiverRegistered && _receiver is not null)
+            if (_receiverRegistered)
             {
                 receiverToUnregister = _receiver;
+                alarmReceiverToUnregister = _alarmReceiver;
+                _receiver = null;
+                _alarmReceiver = null;
                 _receiverRegistered = false;
             }
         }
 
         _mediaMonitor.PlaybackActiveChanged -= OnMediaPlaybackActiveChanged;
+        _mediaMonitor.MediaTrackOrPlaybackChanged -= OnMediaTrackOrPlaybackChanged;
+
+        CancelWakeupAlarm(ActionScreenOffGraceAlarm, RequestCodeGraceAlarm);
+        CancelWakeupAlarm(ActionMusicHeartbeatAlarm, RequestCodeHeartbeatAlarm);
+        ReleasePulseWakeLock(dispose: true);
 
         if (receiverToUnregister is not null)
         {
@@ -451,6 +722,18 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
             {
             }
             receiverToUnregister.Dispose();
+        }
+
+        if (alarmReceiverToUnregister is not null)
+        {
+            try
+            {
+                _context.UnregisterReceiver(alarmReceiverToUnregister);
+            }
+            catch
+            {
+            }
+            alarmReceiverToUnregister.Dispose();
         }
 
         _channel.Writer.TryComplete();
@@ -474,6 +757,23 @@ public sealed class AndroidIdleStateMonitor : IIdleStateMonitor, IDisposable
                 _owner.OnUserPresentUnlocked();
             else if (action == Intent.ActionScreenOn)
                 _owner.OnScreenOnCheckUnlocked();
+        }
+    }
+
+    private sealed class IdleAlarmBroadcastReceiver : BroadcastReceiver
+    {
+        private readonly AndroidIdleStateMonitor _owner;
+
+        public IdleAlarmBroadcastReceiver(AndroidIdleStateMonitor owner)
+        {
+            _owner = owner;
+        }
+
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            string? action = intent?.Action;
+            if (!string.IsNullOrEmpty(action))
+                _owner.HandleAlarmTriggered(action);
         }
     }
 }

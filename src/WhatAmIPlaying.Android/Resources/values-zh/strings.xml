@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WhatAmIPlaying</string>
+    <string name="qs_tile_label">Steam 状态</string>
+    <string name="media_listener_label">WhatAmIPlaying 音乐媒体会话读取</string>
+</resources>

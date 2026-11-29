@@ -15,7 +15,7 @@ namespace WhatAmIPlaying.Android.Services;
 
 /// <summary>
 /// Persistent specialUse Foreground Service keeping SteamSessionSupervisor and Android monitors alive
-/// independently of MainActivity lifecycle ([P0-6], [P1-1], [P2-1]).
+/// independently of MainActivity lifecycle ([P0-6], [P0-8], [P1-1], [P2-1]).
 /// </summary>
 [Register("io/github/wenhe233/whatamiplaying/Services/PresenceSyncService")]
 public sealed class PresenceSyncService : Service
@@ -42,13 +42,27 @@ public sealed class PresenceSyncService : Service
     private const int RequestCodeAlertLogin = 2006;
     private const int RequestCodeBootResume = 2007;
 
+    private static readonly Lock ActiveInstanceLock = new();
+    private static PresenceSyncService? _activeInstance;
     private static volatile bool _isRunning;
 
-    private readonly CancellationTokenSource _serviceCts = new();
+    private readonly Lock _lifecycleLock = new();
+    private CancellationTokenSource _serviceCts = new();
+    private Handler? _mainHandler;
+    private Task? _initTask;
     private Task? _observerLoopTask;
     private volatile bool _statusNotificationDismissed;
+    private volatile bool _isStopping;
+    private bool _stopInProgress;
+    private bool _pendingRestartAfterStop;
+    private bool _isDestroyed;
+    private bool _ctsCancelled;
     private string? _lastAlertedEpisodeCode;
     private bool _foregroundStarted;
+
+    public PresenceSyncService()
+    {
+    }
 
     public static bool IsRunning => _isRunning;
 
@@ -60,10 +74,21 @@ public sealed class PresenceSyncService : Service
         WaipApplication.InitializeCoreGraph(this);
         EnsureNotificationChannels(this);
 
+        lock (_lifecycleLock)
+        {
+            _mainHandler = new Handler(Looper.MainLooper!);
+        }
+
+        lock (ActiveInstanceLock)
+            _activeInstance = this;
+
         _isRunning = true;
         WaipApplication.Supervisor.UrgentAlertRaised += OnUrgentAlertRaised;
 
-        _ = InitializeServiceRuntimeAsync();
+        lock (_lifecycleLock)
+        {
+            _initTask = InitializeServiceRuntimeAsync();
+        }
     }
 
     [return: GeneratedEnum]
@@ -71,12 +96,55 @@ public sealed class PresenceSyncService : Service
     {
         string action = intent?.Action ?? ActionStart;
 
-        if (!_foregroundStarted)
+        bool ensureForeground = false;
+        bool deferRestart = false;
+        bool ignoreWhileStopping = false;
+
+        lock (_lifecycleLock)
+        {
+            if (_isDestroyed)
+                return StartCommandResult.NotSticky;
+
+            if (!_foregroundStarted)
+            {
+                ensureForeground = true;
+                _foregroundStarted = true;
+            }
+
+            if (_isStopping)
+            {
+                if (action == ActionStopService)
+                {
+                    _pendingRestartAfterStop = false;
+                    ignoreWhileStopping = true;
+                }
+                else if (action == ActionStatusNotificationDismissed)
+                {
+                    _statusNotificationDismissed = true;
+                    ignoreWhileStopping = true;
+                }
+                else
+                {
+                    // [P1-1] Restart/restore Intent arrived during graceful stop window:
+                    // record pending restart so StopServiceGracefullyAsync rebuilds _serviceCts and restarts cleanly.
+                    _pendingRestartAfterStop = true;
+                    _statusNotificationDismissed = false;
+                    deferRestart = true;
+                }
+            }
+        }
+
+        if (ensureForeground)
         {
             DashboardSnapshot initial = WaipApplication.Supervisor.GetDashboardSnapshot();
             StartForegroundCompat(LiveNotificationId, BuildLiveStatusNotification(initial));
-            _foregroundStarted = true;
         }
+
+        if (deferRestart)
+            return StartCommandResult.Sticky;
+
+        if (ignoreWhileStopping)
+            return action == ActionStopService ? StartCommandResult.NotSticky : StartCommandResult.Sticky;
 
         switch (action)
         {
@@ -87,6 +155,8 @@ public sealed class PresenceSyncService : Service
 
             case ActionRestoreNotification:
                 _statusNotificationDismissed = false;
+                if (!WaipApplication.Supervisor.IsRunning)
+                    _ = EnsureRuntimeActiveAsync();
                 RefreshLiveNotificationAndTile(WaipApplication.Supervisor.GetDashboardSnapshot());
                 break;
 
@@ -105,6 +175,8 @@ public sealed class PresenceSyncService : Service
 
             default:
                 _statusNotificationDismissed = false;
+                if (!WaipApplication.Supervisor.IsRunning)
+                    _ = EnsureRuntimeActiveAsync();
                 RefreshLiveNotificationAndTile(WaipApplication.Supervisor.GetDashboardSnapshot());
                 break;
         }
@@ -121,7 +193,7 @@ public sealed class PresenceSyncService : Service
 
     public override void OnTimeout(int startId, [GeneratedEnum] ForegroundService fgsType)
     {
-        // Defensive API 35+ FGS timeout handler: clear presence <= 1.5s, disconnect Steam CM cleanly, stop self.
+        // Defensive API 35+ FGS timeout handler: stop observer, clear presence, disconnect Steam CM cleanly, stop self.
         WaipApplication.Diagnostics.Record(
             DiagnosticLevel.Warning,
             "Service",
@@ -133,19 +205,150 @@ public sealed class PresenceSyncService : Service
 
     public override void OnDestroy()
     {
+        _isStopping = true;
         _isRunning = false;
+
+        lock (ActiveInstanceLock)
+        {
+            if (ReferenceEquals(_activeInstance, this))
+                _activeInstance = null;
+        }
+
         WaipApplication.Supervisor.UrgentAlertRaised -= OnUrgentAlertRaised;
-        _serviceCts.Cancel();
-        _serviceCts.Dispose();
+
+        CancellationTokenSource ctsToDispose;
+        Task? initTask;
+        Task? observerTask;
+        Handler? mainHandler;
+        lock (_lifecycleLock)
+        {
+            _isDestroyed = true;
+            _pendingRestartAfterStop = false;
+            CancelServiceCtsLocked();
+            ctsToDispose = _serviceCts;
+            initTask = _initTask;
+            observerTask = _observerLoopTask;
+            mainHandler = _mainHandler;
+            _mainHandler = null;
+        }
+
+        mainHandler?.Dispose();
+
+        // [P0-8] Defer CancellationTokenSource.Dispose() until background tasks unwind so in-flight
+        // token registrations never throw ObjectDisposedException during service teardown.
+        _ = DisposeServiceCtsAfterTasksAsync(ctsToDispose, initTask, observerTask);
+
         RequestQuickTileRefresh(this);
         base.OnDestroy();
     }
 
-    private async Task InitializeServiceRuntimeAsync()
+    /// <summary>
+    /// Called by <see cref="WaipApplication"/> before stopping the Supervisor from UI Settings so
+    /// the notification observer exits before presence clear emits a snapshot (preventing notification re-pop).
+    /// </summary>
+    internal static async Task PrepareExternalStopAsync()
+    {
+        PresenceSyncService? instance;
+        lock (ActiveInstanceLock)
+            instance = _activeInstance;
+
+        if (instance is null)
+            return;
+
+        await instance.CancelObserverAndWaitAsync().ConfigureAwait(false);
+    }
+
+    private async Task CancelObserverAndWaitAsync()
+    {
+        _isStopping = true;
+        Task? observerTask;
+        lock (_lifecycleLock)
+        {
+            CancelServiceCtsLocked();
+            observerTask = _observerLoopTask;
+        }
+
+        if (observerTask is not null)
+        {
+            try
+            {
+                await observerTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void CancelServiceCtsLocked()
+    {
+        if (_ctsCancelled)
+            return;
+
+        _ctsCancelled = true;
+        try
+        {
+            _serviceCts.Cancel();
+        }
+        catch
+        {
+        }
+    }
+
+    private static async Task DisposeServiceCtsAfterTasksAsync(
+        CancellationTokenSource cts,
+        Task? initTask,
+        Task? observerTask)
     {
         try
         {
-            await WaipApplication.EnsureSupervisorStartedAsync(_serviceCts.Token).ConfigureAwait(false);
+            if (initTask is not null)
+            {
+                try { await initTask.ConfigureAwait(false); } catch { }
+            }
+
+            if (observerTask is not null)
+            {
+                try { await observerTask.ConfigureAwait(false); } catch { }
+            }
+        }
+        finally
+        {
+            try
+            {
+                cts.Dispose();
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private async Task InitializeServiceRuntimeAsync()
+    {
+        await EnsureRuntimeActiveAsync().ConfigureAwait(false);
+    }
+
+    private CancellationToken GetServiceToken()
+    {
+        lock (_lifecycleLock)
+        {
+            return _serviceCts.Token;
+        }
+    }
+
+    private async Task EnsureRuntimeActiveAsync()
+    {
+        try
+        {
+            CancellationToken serviceToken = GetServiceToken();
+            if (_isStopping || serviceToken.IsCancellationRequested)
+                return;
+
+            await WaipApplication.EnsureSupervisorStartedAsync(serviceToken).ConfigureAwait(false);
+            if (_isStopping || serviceToken.IsCancellationRequested)
+                return;
+
             EnsureObserverLoopStarted();
 
             // Auto-heal MIUI/HyperOS/ColorOS NotificationListenerService binding if Music Sync is enabled
@@ -154,6 +357,8 @@ public sealed class PresenceSyncService : Service
             {
                 TryRequestMediaListenerRebind(this);
             }
+
+            RefreshLiveNotificationAndTile(WaipApplication.Supervisor.GetDashboardSnapshot());
         }
         catch (System.OperationCanceledException)
         {
@@ -167,10 +372,13 @@ public sealed class PresenceSyncService : Service
 
     private void EnsureObserverLoopStarted()
     {
-        if (_observerLoopTask is not null)
-            return;
+        lock (_lifecycleLock)
+        {
+            if (_isStopping || _isDestroyed || _ctsCancelled || _observerLoopTask is not null)
+                return;
 
-        _observerLoopTask = RunDashboardObserverLoopAsync(_serviceCts.Token);
+            _observerLoopTask = RunDashboardObserverLoopAsync(_serviceCts.Token);
+        }
     }
 
     private async Task RunDashboardObserverLoopAsync(CancellationToken ct)
@@ -179,6 +387,9 @@ public sealed class PresenceSyncService : Service
         {
             await foreach (DashboardSnapshot snapshot in WaipApplication.Controller.SubscribeDashboardAsync(ct).ConfigureAwait(false))
             {
+                if (_isStopping || ct.IsCancellationRequested)
+                    break;
+
                 if (snapshot.VisualState != PresenceVisualState.AuthExpired && snapshot.SignedInAccount is not null)
                 {
                     _lastAlertedEpisodeCode = null;
@@ -197,9 +408,12 @@ public sealed class PresenceSyncService : Service
     {
         try
         {
+            if (_isStopping)
+                return;
+
             DashboardSnapshot snap = WaipApplication.Supervisor.GetDashboardSnapshot();
             bool currentlyPaused = snap.PrivacyPause.IsPaused || snap.VisualState == PresenceVisualState.PrivacyPaused;
-            await WaipApplication.Controller.SetPrivacyPauseAsync(null, pause: !currentlyPaused, _serviceCts.Token).ConfigureAwait(false);
+            await WaipApplication.Controller.SetPrivacyPauseAsync(null, pause: !currentlyPaused, GetServiceToken()).ConfigureAwait(false);
         }
         catch
         {
@@ -210,7 +424,10 @@ public sealed class PresenceSyncService : Service
     {
         try
         {
-            await WaipApplication.Controller.ForceClearPresenceAsync(_serviceCts.Token).ConfigureAwait(false);
+            if (_isStopping)
+                return;
+
+            await WaipApplication.Controller.ForceClearPresenceAsync(GetServiceToken()).ConfigureAwait(false);
         }
         catch
         {
@@ -219,31 +436,167 @@ public sealed class PresenceSyncService : Service
 
     private async Task StopServiceGracefullyAsync(int startId)
     {
+        lock (_lifecycleLock)
+        {
+            _pendingRestartAfterStop = false;
+            if (_stopInProgress || _isDestroyed)
+                return;
+
+            _stopInProgress = true;
+            _isStopping = true;
+        }
+
         try
         {
-            using var flushCts = new CancellationTokenSource(SteamSessionSupervisor.StandbyDisconnectFlushTimeout);
-            await WaipApplication.Supervisor.ForceClearPresenceAsync(flushCts.Token).ConfigureAwait(false);
-            await WaipApplication.SteamPort.DisconnectAsync(flushCts.Token).ConfigureAwait(false);
+            // [P0-8] 1. Cancel observer loop and await its exit FIRST so presence-clear snapshots
+            // NEVER re-post the live notification during shutdown.
+            await CancelObserverAndWaitAsync().ConfigureAwait(false);
+
+            // [P0-8] 2. Stop all 6 Supervisor loops, clear presence, disconnect Steam CM, and reset
+            // WaipApplication._supervisorStarted using an independent flush timeout CTS.
+            using var flushCts = new CancellationTokenSource(
+                SteamSessionSupervisor.StandbyDisconnectFlushTimeout + TimeSpan.FromSeconds(1));
+            await WaipApplication.StopSupervisorAsync(flushCts.Token).ConfigureAwait(false);
         }
         catch
         {
         }
         finally
         {
-            try
+            // [P1-1] Serialize final stop/restart decision on the Main Looper with OnStartCommand & OnDestroy.
+            RunOnMainLooper(() => CompleteStopOrRestartOnMainThread(startId));
+        }
+    }
+
+    private void CompleteStopOrRestartOnMainThread(int startId)
+    {
+        bool shouldRestart;
+        CancellationTokenSource? oldCts = null;
+        Task? oldInitTask = null;
+        Task? oldObserverTask = null;
+
+        lock (_lifecycleLock)
+        {
+            _stopInProgress = false;
+            if (_isDestroyed)
+                return;
+
+            shouldRestart = _pendingRestartAfterStop;
+            if (shouldRestart)
             {
-                ServiceCompat.StopForeground(this, ServiceCompat.StopForegroundRemove);
+                PrepareFreshRuntimeLocked(out oldCts, out oldInitTask, out oldObserverTask);
             }
-            catch
+        }
+
+        if (shouldRestart)
+        {
+            if (oldCts is not null)
+                _ = DisposeServiceCtsAfterTasksAsync(oldCts, oldInitTask, oldObserverTask);
+
+            DashboardSnapshot snapshot = WaipApplication.Supervisor.GetDashboardSnapshot();
+            StartForegroundCompat(LiveNotificationId, BuildLiveStatusNotification(snapshot));
+            lock (_lifecycleLock)
             {
+                _foregroundStarted = true;
+                _initTask = EnsureRuntimeActiveAsync();
             }
 
-            StopSelf(startId);
+            EnsureObserverLoopStarted();
+            RefreshLiveNotificationAndTile(snapshot);
+            return;
+        }
+
+        try
+        {
+            ServiceCompat.StopForeground(this, ServiceCompat.StopForegroundRemove);
+        }
+        catch
+        {
+        }
+
+        lock (_lifecycleLock)
+        {
+            _foregroundStarted = false;
+        }
+
+        try
+        {
+            NotificationManagerCompat.From(this)?.Cancel(LiveNotificationId);
+        }
+        catch
+        {
+        }
+
+        // If a newer startId was already queued by AMS, StopSelfResult(startId) returns false and the service stays alive.
+        // Rebuild _serviceCts & clear _isStopping so the queued OnStartCommand resumes cleanly instead of zombifying.
+        if (!StopSelfResult(startId))
+        {
+            lock (_lifecycleLock)
+            {
+                if (_isDestroyed)
+                    return;
+
+                PrepareFreshRuntimeLocked(out oldCts, out oldInitTask, out oldObserverTask);
+            }
+
+            if (oldCts is not null)
+                _ = DisposeServiceCtsAfterTasksAsync(oldCts, oldInitTask, oldObserverTask);
+        }
+    }
+
+    private void PrepareFreshRuntimeLocked(
+        out CancellationTokenSource oldCts,
+        out Task? oldInitTask,
+        out Task? oldObserverTask)
+    {
+        _pendingRestartAfterStop = false;
+        _isStopping = false;
+        _statusNotificationDismissed = false;
+        _isRunning = true;
+
+        oldCts = _serviceCts;
+        oldInitTask = _initTask;
+        oldObserverTask = _observerLoopTask;
+
+        _serviceCts = new CancellationTokenSource();
+        _ctsCancelled = false;
+        _initTask = null;
+        _observerLoopTask = null;
+    }
+
+    private void RunOnMainLooper(Action action)
+    {
+        if (Looper.MyLooper() == Looper.MainLooper)
+        {
+            action();
+            return;
+        }
+
+        Handler? handler;
+        lock (_lifecycleLock)
+        {
+            if (_isDestroyed)
+                return;
+
+            handler = _mainHandler ??= new Handler(Looper.MainLooper!);
+        }
+
+        try
+        {
+            if (!handler.Post(action))
+                action();
+        }
+        catch
+        {
+            action();
         }
     }
 
     private void OnUrgentAlertRaised(string alertCode)
     {
+        if (_isStopping)
+            return;
+
         if (string.Equals(_lastAlertedEpisodeCode, alertCode, StringComparison.Ordinal))
             return;
 
@@ -254,6 +607,9 @@ public sealed class PresenceSyncService : Service
 
     private void RefreshLiveNotificationAndTile(DashboardSnapshot snapshot)
     {
+        if (_isStopping)
+            return;
+
         if (!_statusNotificationDismissed)
         {
             try
@@ -284,7 +640,7 @@ public sealed class PresenceSyncService : Service
         string clearLabel = zh ? "清除状态" : "Clear";
         string stopLabel = zh ? "停止" : "Stop";
 
-        string targetRoute = snapshot.VisualState == PresenceVisualState.AuthExpired
+        string targetRoute = snapshot.VisualState == PresenceVisualState.AuthExpired || snapshot.SignedInAccount is null
             ? MainActivity.RouteLogin
             : MainActivity.RouteDashboard;
 
@@ -516,11 +872,39 @@ public sealed class PresenceSyncService : Service
             PresenceVisualState.AuthExpired => (
                 zh ? "需要操作 — 请重新登录 Steam" : "Action required — Sign in to Steam",
                 zh ? "点击进入登录页重新授权" : "Tap to sign in again"),
-            _ => (
+            PresenceVisualState.Disconnected => FormatDisconnectedCopy(snapshot, zh),
+            PresenceVisualState.ConnectedIdle => (
                 zh ? "已连接 • 空闲" : "Connected • Idle",
-                snapshot.LiveMatch.IsStandbySleeping
-                    ? (zh ? "熄屏休眠省电模式" : "Screen-off standby mode")
-                    : (zh ? "等待匹配已配置的应用或游戏" : "Waiting for a matching game or app"))
+                zh ? "等待匹配已配置的应用或游戏" : "Waiting for a matching game or app"),
+            _ => FormatDisconnectedCopy(snapshot, zh)
         };
+    }
+
+    private static (string Title, string Text) FormatDisconnectedCopy(DashboardSnapshot snapshot, bool zh)
+    {
+        if (!snapshot.IsDaemonRunning)
+        {
+            return (
+                zh ? "后台同步已停止" : "Background Sync Stopped",
+                zh ? "点击打开应用或快捷磁贴重新启动" : "Tap to open app or Quick Tile to resume");
+        }
+
+        if (snapshot.SignedInAccount is null)
+        {
+            return (
+                zh ? "未登录 Steam" : "Not Signed In to Steam",
+                zh ? "点击打开应用登录 Steam 账号" : "Tap to open app and sign in to Steam");
+        }
+
+        if (snapshot.LiveMatch.IsStandbySleeping)
+        {
+            return (
+                zh ? "熄屏省电待机中" : "Screen-Off Standby",
+                zh ? "已断开省电，解锁屏幕后自动恢复" : "Disconnected to save battery — resumes on unlock");
+        }
+
+        return (
+            zh ? "未连接 • 等待连接 Steam" : "Disconnected • Waiting for Steam",
+            zh ? "正在建立 Steam 连接或等待网络恢复" : "Establishing Steam connection or waiting for network");
     }
 }

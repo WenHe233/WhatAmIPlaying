@@ -14,8 +14,10 @@ namespace WhatAmIPlaying.Android.Storage;
 
 /// <summary>
 /// Hardware-backed AndroidKeyStore AES-256-GCM unified vault storing SteamCredentials &amp; SyncSecrets
-/// inside Context.NoBackupFilesDir/waip_vault.enc ([P0-5]).
+/// inside Context.NoBackupFilesDir/waip_vault.enc ([P0-5], [P1-8], [P2-4]).
 /// Strictly uses Javax.Crypto.Cipher("AES/GCM/NoPadding") so key material never leaves TEE/KeyMint/StrongBox.
+/// Distinguishes permanent corruption/key invalidation from transient KeyMint ProviderException/IllegalStateException
+/// so transient TEE hiccups never wipe user credentials.
 /// </summary>
 public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisposable
 {
@@ -45,16 +47,25 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         _diagnostics = diagnostics;
     }
 
+    /// <summary>
+    /// Raised outside the vault lock after Steam credentials have been durably persisted so
+    /// WaipApplication can start <c>PresenceSyncService</c> automatically after sign-in ([P0-8]).
+    /// </summary>
+    public event Action? SteamCredentialsSaved;
+
     public async Task<CredentialReadResult<SteamCredentials>> ReadSteamCredentialsAsync(CancellationToken ct)
     {
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            if (status == CredentialReadStatus.Corrupted)
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.Corrupted)
                 return new CredentialReadResult<SteamCredentials>(CredentialReadStatus.Corrupted, null, "KEYSTORE_CORRUPTED");
 
-            if (status == CredentialReadStatus.NotFound || doc.Steam is null)
+            if (outcome == VaultReadOutcome.TransientError)
+                return new CredentialReadResult<SteamCredentials>(CredentialReadStatus.NotFound, null, "KEYSTORE_TRANSIENT_ERROR");
+
+            if (outcome == VaultReadOutcome.NotFound || doc.Steam is null)
                 return new CredentialReadResult<SteamCredentials>(CredentialReadStatus.NotFound, null);
 
             return new CredentialReadResult<SteamCredentials>(CredentialReadStatus.Found, doc.Steam);
@@ -72,8 +83,20 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            SecureVaultDocument current = status == CredentialReadStatus.Found ? doc : SecureVaultDocument.Empty;
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.TransientError)
+            {
+                // [P1-2] User is explicitly signing in with fresh credentials while existing vault is unreadable:
+                // perform a controlled vault reset + key regeneration rather than permanently locking out re-login.
+                _diagnostics?.Record(
+                    DiagnosticLevel.Warning,
+                    "Auth",
+                    "KEYSTORE_RESET_ON_WRITE",
+                    "Existing AndroidKeyStore vault could not be decrypted during Steam sign-in; resetting vault to persist fresh credentials.");
+                WipeVaultAndRegenerateKeyLocked();
+            }
+
+            SecureVaultDocument current = outcome == VaultReadOutcome.Found ? doc : SecureVaultDocument.Empty;
             SecureVaultDocument updated = current with
             {
                 VaultSchemaVersion = SecureVaultDocument.CurrentVaultSchemaVersion,
@@ -86,6 +109,14 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         {
             _vaultLock.Release();
         }
+
+        try
+        {
+            SteamCredentialsSaved?.Invoke();
+        }
+        catch
+        {
+        }
     }
 
     public async Task DeleteSteamCredentialsAsync(CancellationToken ct)
@@ -93,8 +124,21 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            if (status != CredentialReadStatus.Found || doc.Steam is null)
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.TransientError)
+            {
+                // [P1-2] User is explicitly signing out while existing vault is unreadable:
+                // delete the unreadable vault and regenerate key so sign-out never deadlocks permanently.
+                _diagnostics?.Record(
+                    DiagnosticLevel.Warning,
+                    "Auth",
+                    "KEYSTORE_RESET_ON_DELETE",
+                    "Existing AndroidKeyStore vault could not be decrypted during sign-out; deleting unreadable vault file.");
+                WipeVaultAndRegenerateKeyLocked();
+                return;
+            }
+
+            if (outcome != VaultReadOutcome.Found || doc.Steam is null)
                 return;
 
             SecureVaultDocument updated = doc with { Steam = null };
@@ -117,11 +161,14 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            if (status == CredentialReadStatus.Corrupted)
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.Corrupted)
                 return new CredentialReadResult<SyncSecret>(CredentialReadStatus.Corrupted, null, "KEYSTORE_CORRUPTED");
 
-            if (status == CredentialReadStatus.NotFound)
+            if (outcome == VaultReadOutcome.TransientError)
+                return new CredentialReadResult<SyncSecret>(CredentialReadStatus.NotFound, null, "KEYSTORE_TRANSIENT_ERROR");
+
+            if (outcome == VaultReadOutcome.NotFound)
                 return new CredentialReadResult<SyncSecret>(CredentialReadStatus.NotFound, null);
 
             for (int i = 0; i < doc.SyncSecrets.Count; i++)
@@ -145,8 +192,11 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            SecureVaultDocument current = status == CredentialReadStatus.Found ? doc : SecureVaultDocument.Empty;
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.TransientError)
+                throw new CryptographicException("AndroidKeyStore is temporarily unavailable; refusing to overwrite existing credential vault.");
+
+            SecureVaultDocument current = outcome == VaultReadOutcome.Found ? doc : SecureVaultDocument.Empty;
 
             var list = new List<SyncSecret>(current.SyncSecrets.Count + 1);
             for (int i = 0; i < current.SyncSecrets.Count; i++)
@@ -175,8 +225,11 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         await _vaultLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (status, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
-            if (status != CredentialReadStatus.Found || doc.SyncSecrets.Count == 0)
+            var (outcome, doc) = await ReadVaultLockedAsync(ct).ConfigureAwait(false);
+            if (outcome == VaultReadOutcome.TransientError)
+                throw new CryptographicException("AndroidKeyStore is temporarily unavailable; unable to modify credential vault.");
+
+            if (outcome != VaultReadOutcome.Found || doc.SyncSecrets.Count == 0)
                 return;
 
             var list = new List<SyncSecret>(doc.SyncSecrets.Count);
@@ -207,44 +260,66 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
         }
     }
 
-    private async Task<(CredentialReadStatus Status, SecureVaultDocument Document)> ReadVaultLockedAsync(CancellationToken ct)
+    private async Task<(VaultReadOutcome Outcome, SecureVaultDocument Document)> ReadVaultLockedAsync(CancellationToken ct)
     {
         if (!File.Exists(_vaultPath))
-            return (CredentialReadStatus.NotFound, SecureVaultDocument.Empty);
+            return (VaultReadOutcome.NotFound, SecureVaultDocument.Empty);
 
-        byte[]? plainUtf8 = null;
-        try
+        byte[] blob = await File.ReadAllBytesAsync(_vaultPath, ct).ConfigureAwait(false);
+
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            byte[] blob = await File.ReadAllBytesAsync(_vaultPath, ct).ConfigureAwait(false);
-            ISecretKey key = GetExistingMasterKey()
-                ?? throw new KeyStoreException("AndroidKeyStore master key alias missing while vault exists.");
+            byte[]? plainUtf8 = null;
+            try
+            {
+                ISecretKey key = GetExistingMasterKey()
+                    ?? throw new MissingMasterKeyException("AndroidKeyStore master key alias missing while vault exists.");
 
-            plainUtf8 = DecryptWithAndroidKeyStore(key, blob);
-            SecureVaultDocument? parsed = JsonSerializer.Deserialize(
-                plainUtf8,
-                WaipSecretJsonContext.Default.SecureVaultDocument);
+                plainUtf8 = DecryptWithAndroidKeyStore(key, blob);
+                SecureVaultDocument? parsed = JsonSerializer.Deserialize(
+                    plainUtf8,
+                    WaipSecretJsonContext.Default.SecureVaultDocument);
 
-            if (parsed is null || parsed.VaultSchemaVersion != SecureVaultDocument.CurrentVaultSchemaVersion)
-                throw new InvalidDataException("Invalid or unsupported SecureVaultDocument schema.");
+                if (parsed is null || parsed.VaultSchemaVersion != SecureVaultDocument.CurrentVaultSchemaVersion)
+                    throw new InvalidDataException("Invalid or unsupported SecureVaultDocument schema.");
 
-            return (CredentialReadStatus.Found, parsed);
+                return (VaultReadOutcome.Found, parsed);
+            }
+            catch (Exception ex) when (IsPermanentVaultOrKeyCorruption(ex))
+            {
+                _diagnostics?.Record(
+                    DiagnosticLevel.Error,
+                    "Auth",
+                    "KEYSTORE_CORRUPTED",
+                    $"AndroidKeyStore vault decrypt failed permanently ({ex.GetType().Name}); wiping vault and regenerating key.");
+
+                WipeVaultAndRegenerateKeyLocked();
+                return (VaultReadOutcome.Corrupted, SecureVaultDocument.Empty);
+            }
+            catch (Exception ex) when (IsKeystoreRuntimeOrTransientError(ex))
+            {
+                if (attempt == 0)
+                {
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                // [P2-4] Do NOT wipe the vault on transient AndroidKeyStore/KeyMint errors (e.g., busy TEE / boot race)
+                _diagnostics?.Record(
+                    DiagnosticLevel.Warning,
+                    "Auth",
+                    "KEYSTORE_TRANSIENT_ERROR",
+                    $"AndroidKeyStore transient read error ({ex.GetType().Name}); preserving vault untouched.");
+                return (VaultReadOutcome.TransientError, SecureVaultDocument.Empty);
+            }
+            finally
+            {
+                if (plainUtf8 is not null)
+                    CryptographicOperations.ZeroMemory(plainUtf8);
+            }
         }
-        catch (Exception ex) when (ex is GeneralSecurityException or InvalidDataException or JsonException or CryptographicException)
-        {
-            _diagnostics?.Record(
-                DiagnosticLevel.Error,
-                "Auth",
-                "KEYSTORE_CORRUPTED",
-                $"AndroidKeyStore vault decrypt failed ({ex.GetType().Name}); wiping vault and regenerating key.");
 
-            WipeVaultAndRegenerateKeyLocked();
-            return (CredentialReadStatus.Corrupted, SecureVaultDocument.Empty);
-        }
-        finally
-        {
-            if (plainUtf8 is not null)
-                CryptographicOperations.ZeroMemory(plainUtf8);
-        }
+        return (VaultReadOutcome.TransientError, SecureVaultDocument.Empty);
     }
 
     private async Task WriteVaultLockedAsync(SecureVaultDocument document, CancellationToken ct)
@@ -255,17 +330,24 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
 
         try
         {
-            ISecretKey key = GetOrCreateMasterKey();
             byte[] encryptedBlob;
             try
             {
+                // [P1-8] GetOrCreateMasterKey() MUST stay inside retry try/catch so a corrupted alias
+                // throwing UnrecoverableKeyException / ProviderException / IllegalStateException is recovered cleanly!
+                ISecretKey key = GetOrCreateMasterKey();
                 encryptedBlob = EncryptWithAndroidKeyStore(key, plainUtf8);
             }
-            catch (GeneralSecurityException)
+            catch (Exception ex) when (IsKeystoreRetryableWriteError(ex))
             {
-                // Key permanently invalidated (e.g., OEM TEE reset) -> regenerate once and retry encrypt
-                key = RegenerateMasterKey();
-                encryptedBlob = EncryptWithAndroidKeyStore(key, plainUtf8);
+                _diagnostics?.Record(
+                    DiagnosticLevel.Warning,
+                    "Auth",
+                    "KEYSTORE_WRITE_RETRY",
+                    $"AndroidKeyStore encrypt failed ({ex.GetType().Name}); regenerating master key and retrying.");
+
+                ISecretKey freshKey = RegenerateMasterKey();
+                encryptedBlob = EncryptWithAndroidKeyStore(freshKey, plainUtf8);
             }
 
             await WriteAtomicallyAsync(_vaultPath, encryptedBlob, ct).ConfigureAwait(false);
@@ -275,6 +357,62 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
             CryptographicOperations.ZeroMemory(plainUtf8);
         }
     }
+
+    private static bool IsPermanentVaultOrKeyCorruption(Exception ex)
+    {
+        const int maxVisitedNodes = 32;
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<Exception>();
+        pending.Push(ex);
+
+        while (pending.Count > 0 && visited.Count < maxVisitedNodes)
+        {
+            Exception cur = pending.Pop();
+            if (!visited.Add(cur))
+                continue;
+
+            if (cur is AEADBadTagException
+                or KeyPermanentlyInvalidatedException
+                or UnrecoverableKeyException
+                or UnrecoverableEntryException
+                or InvalidDataException
+                or JsonException
+                or MissingMasterKeyException)
+            {
+                return true;
+            }
+
+            if (cur.InnerException is { } inner && !visited.Contains(inner))
+                pending.Push(inner);
+
+            // [P1-2] Android KeyMint/Keystore Java exceptions chain causes via Java.Lang.Throwable.Cause
+            // (distinct from CLR Exception.InnerException). Traverse both with cycle/depth protection!
+            if (cur is Java.Lang.Throwable throwable && throwable.Cause is { } javaCause && !visited.Contains(javaCause))
+                pending.Push(javaCause);
+
+            if (cur is AggregateException agg)
+            {
+                foreach (Exception aggInner in agg.InnerExceptions)
+                {
+                    if (!visited.Contains(aggInner))
+                        pending.Push(aggInner);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsKeystoreRuntimeOrTransientError(Exception ex)
+        => ex is GeneralSecurityException
+            or ProviderException
+            or Java.Lang.IllegalStateException
+            or CryptographicException;
+
+    private static bool IsKeystoreRetryableWriteError(Exception ex)
+        => ex is GeneralSecurityException
+            or ProviderException
+            or Java.Lang.IllegalStateException;
 
     private static ISecretKey? GetExistingMasterKey()
     {
@@ -300,7 +438,7 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
             if (keyStore.ContainsAlias(MasterKeyAlias))
                 keyStore.DeleteEntry(MasterKeyAlias);
         }
-        catch (GeneralSecurityException)
+        catch (Exception ex) when (IsKeystoreRetryableWriteError(ex))
         {
             // Proceed with fresh key generation
         }
@@ -431,5 +569,18 @@ public sealed class AndroidSecureCredentialStore : ISecureCredentialStore, IDisp
     public void Dispose()
     {
         _vaultLock.Dispose();
+    }
+
+    private enum VaultReadOutcome
+    {
+        Found,
+        NotFound,
+        Corrupted,
+        TransientError
+    }
+
+    private sealed class MissingMasterKeyException : Exception
+    {
+        public MissingMasterKeyException(string message) : base(message) { }
     }
 }

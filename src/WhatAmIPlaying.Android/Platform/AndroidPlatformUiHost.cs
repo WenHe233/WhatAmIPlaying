@@ -1,5 +1,7 @@
 using Android.App;
 using Android.Content;
+using Avalonia;
+using WhatAmIPlaying.Android.Services;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
 using WhatAmIPlaying.Core.Ports;
@@ -10,7 +12,9 @@ namespace WhatAmIPlaying.Android.Platform;
 
 /// <summary>
 /// Android implementation of shared UI host bridge (IPlatformUiHost) wired into WaipAvaloniaApp.CreateRootView.
-/// Bridges permission intents, runtime POST_NOTIFICATIONS requests, OEM health checks, clipboard, URL opening, and rolling backups.
+/// Bridges cleanly separated POST_NOTIFICATIONS vs Notification Listener settings ([P0-5]), OEM keep-alive
+/// deep links ([P1-12]), OnResume refresh callbacks ([P0-6]), CaptionBar extra insets &amp; system bar theme ([P0-4]),
+/// clipboard, URL opening, and rolling backups.
 /// </summary>
 public sealed class AndroidPlatformUiHost : IPlatformUiHost
 {
@@ -18,8 +22,10 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
     private readonly AndroidOemHealthService _healthService;
     private readonly IConfigStore _configStore;
 
-    private readonly Lock _activityLock = new();
+    private readonly Lock _stateLock = new();
     private WeakReference<MainActivity>? _currentActivity;
+    private Thickness _extraSystemInsets;
+    private bool? _lastIsDarkTheme;
 
     public AndroidPlatformUiHost(
         Context appContext,
@@ -35,15 +41,35 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
 
     public PlatformKind PlatformKind => PlatformKind.Android;
 
+    public event Action? AppResumed;
+
+    public Thickness ExtraSystemInsets
+    {
+        get
+        {
+            lock (_stateLock)
+                return _extraSystemInsets;
+        }
+    }
+
+    public event Action<Thickness>? ExtraSystemInsetsChanged;
+
     public void AttachActivity(MainActivity activity)
     {
-        lock (_activityLock)
+        bool? cachedDarkTheme;
+        lock (_stateLock)
+        {
             _currentActivity = new WeakReference<MainActivity>(activity);
+            cachedDarkTheme = _lastIsDarkTheme;
+        }
+
+        if (cachedDarkTheme is { } isDark)
+            activity.SyncSystemBarTheme(isDark);
     }
 
     public void DetachActivity(MainActivity activity)
     {
-        lock (_activityLock)
+        lock (_stateLock)
         {
             if (_currentActivity is not null
                 && _currentActivity.TryGetTarget(out MainActivity? current)
@@ -54,20 +80,70 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
         }
     }
 
+    public void NotifyAppResumed()
+    {
+        try
+        {
+            AppResumed?.Invoke();
+        }
+        catch
+        {
+        }
+    }
+
+    public void UpdateExtraSystemInsets(Thickness insets)
+    {
+        bool changed = false;
+        lock (_stateLock)
+        {
+            if (_extraSystemInsets != insets)
+            {
+                _extraSystemInsets = insets;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            try
+            {
+                ExtraSystemInsetsChanged?.Invoke(insets);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public void SyncSystemBarTheme(bool isDarkTheme)
+    {
+        MainActivity? active;
+        lock (_stateLock)
+        {
+            _lastIsDarkTheme = isDarkTheme;
+            active = GetActiveActivityLocked();
+        }
+
+        active?.SyncSystemBarTheme(isDarkTheme);
+    }
+
     private MainActivity? GetActiveActivity()
     {
-        lock (_activityLock)
-        {
-            if (_currentActivity is not null
-                && _currentActivity.TryGetTarget(out MainActivity? activity)
-                && !activity.IsFinishing
-                && !activity.IsDestroyed)
-            {
-                return activity;
-            }
+        lock (_stateLock)
+            return GetActiveActivityLocked();
+    }
 
-            return null;
+    private MainActivity? GetActiveActivityLocked()
+    {
+        if (_currentActivity is not null
+            && _currentActivity.TryGetTarget(out MainActivity? activity)
+            && !activity.IsFinishing
+            && !activity.IsDestroyed)
+        {
+            return activity;
         }
+
+        return null;
     }
 
     private Context ResolveLaunchContext()
@@ -108,29 +184,65 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
     public Task<bool> RequestAndroidUsageAccessAsync(CancellationToken ct = default)
         => Task.FromResult(_healthService.OpenUsageAccessSettings(ResolveLaunchContext()));
 
-    public async Task<bool> RequestAndroidNotificationAccessAsync(CancellationToken ct = default)
+    /// <summary>
+    /// Strictly handles Android notification display permission (POST_NOTIFICATIONS on API 33+ and
+    /// app notification master switch) — never opens Notification Listener settings ([P0-5]).
+    /// </summary>
+    public async Task<bool> RequestAndroidPostNotificationsAsync(CancellationToken ct = default)
     {
-        // Step 3 Onboarding checks POST_NOTIFICATIONS first; once granted, Music Sync calls this for Notification Listener access.
-        if (!_healthService.HasPostNotificationsPermission())
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
         {
-            if (OperatingSystem.IsAndroidVersionAtLeast(33) && GetActiveActivity() is { } activity)
+            if (_healthService.HasRuntimePostNotificationsPermission())
+            {
+                // [P0-5] Break the dead-loop button when runtime permission is Granted
+                // but the user disabled the system app notifications master switch.
+                if (!_healthService.AreNotificationsEnabled())
+                    return _healthService.OpenAppNotificationSettings(ResolveLaunchContext());
+
+                await RestoreForegroundNotificationIfActiveAsync(ct).ConfigureAwait(false);
+                return true;
+            }
+
+            if (GetActiveActivity() is { } activity)
             {
                 bool granted = await activity.RequestPostNotificationsPermissionAsync(ct).ConfigureAwait(false);
                 if (granted)
+                {
+                    if (!_healthService.AreNotificationsEnabled())
+                        return _healthService.OpenAppNotificationSettings(ResolveLaunchContext());
+
+                    await RestoreForegroundNotificationIfActiveAsync(ct).ConfigureAwait(false);
                     return true;
+                }
             }
 
             return _healthService.OpenAppNotificationSettings(ResolveLaunchContext());
         }
 
-        return _healthService.OpenNotificationListenerSettings(ResolveLaunchContext());
+        if (_healthService.HasPostNotificationsPermission())
+        {
+            await RestoreForegroundNotificationIfActiveAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+
+        return _healthService.OpenAppNotificationSettings(ResolveLaunchContext());
     }
+
+    /// <summary>
+    /// Strictly opens Android Notification Listener settings (ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    /// for Music Sync MediaSession access — never hijacked by POST_NOTIFICATIONS ([P0-5]).
+    /// </summary>
+    public Task<bool> RequestAndroidNotificationAccessAsync(CancellationToken ct = default)
+        => Task.FromResult(_healthService.OpenNotificationListenerSettings(ResolveLaunchContext()));
 
     public Task<bool> RequestAndroidBatteryExemptionAsync(CancellationToken ct = default)
         => Task.FromResult(_healthService.OpenBatteryOptimizationRequest(ResolveLaunchContext()));
 
     public Task<bool> OpenAndroidAppDetailsAsync(CancellationToken ct = default)
         => Task.FromResult(_healthService.OpenAppDetailsSettings(ResolveLaunchContext()));
+
+    public Task<bool> OpenAndroidOemKeepAliveSettingsAsync(CancellationToken ct = default)
+        => Task.FromResult(_healthService.TryOpenOemKeepAliveSettings(ResolveLaunchContext()));
 
     public async Task<AndroidHealthSnapshot?> GetAndroidHealthSnapshotAsync(CancellationToken ct = default)
         => await _healthService.GetSnapshotAsync(ct).ConfigureAwait(false);
@@ -140,4 +252,25 @@ public sealed class AndroidPlatformUiHost : IPlatformUiHost
 
     public Task<AppConfig?> RestoreLocalBackupAsync(string backupId, CancellationToken ct = default)
         => _configStore.RestoreAppConfigBackupAsync(backupId, ct);
+
+    private async Task RestoreForegroundNotificationIfActiveAsync(CancellationToken ct)
+    {
+        try
+        {
+            if (PresenceSyncService.IsRunning)
+            {
+                WaipApplication.TryStartPresenceService(_appContext, restoreDismissedNotice: true);
+            }
+            else
+            {
+                await WaipApplication.TryStartPresenceServiceIfSignedInAsync(
+                    _appContext,
+                    restoreDismissedNotice: true,
+                    ct).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+        }
+    }
 }

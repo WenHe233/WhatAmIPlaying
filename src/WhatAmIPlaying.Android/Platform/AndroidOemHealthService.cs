@@ -76,22 +76,36 @@ public sealed class AndroidOemHealthService
         }
     }
 
-    public bool HasPostNotificationsPermission()
+    public bool HasRuntimePostNotificationsPermission()
     {
         try
         {
-            bool channelEnabled = NotificationManagerCompat.From(_context)?.AreNotificationsEnabled() ?? true;
             if (!OperatingSystem.IsAndroidVersionAtLeast(33))
-                return channelEnabled;
+                return true;
 
             Permission granted = ContextCompat.CheckSelfPermission(_context, Manifest.Permission.PostNotifications);
-            return granted == Permission.Granted && channelEnabled;
+            return granted == Permission.Granted;
         }
         catch
         {
             return false;
         }
     }
+
+    public bool AreNotificationsEnabled()
+    {
+        try
+        {
+            return NotificationManagerCompat.From(_context)?.AreNotificationsEnabled() ?? true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool HasPostNotificationsPermission()
+        => HasRuntimePostNotificationsPermission() && AreNotificationsEnabled();
 
     public bool IsIgnoringBatteryOptimizations()
     {

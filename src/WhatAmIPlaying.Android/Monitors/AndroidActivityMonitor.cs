@@ -14,22 +14,24 @@ using WhatAmIPlaying.Core.Sanitization;
 namespace WhatAmIPlaying.Android.Monitors;
 
 /// <summary>
-/// Event-driven UsageStatsManager activity monitor for Android 8.0-16:
+/// Event-driven UsageStatsManager activity monitor for Android 8.0-16 ([P0-1], [P1-6], [P2-3]):
 /// - Queries at 2.5s ONLY while IsInteractive &amp;&amp; !IsKeyguardLocked (strictly 0 Hz while screen off/locked).
 /// - Uses API 35+ UsageEventsQuery server-side event filtering when available.
-/// - Deduplicates [lastProcessedTs - 5s, now] overlap window and retains currentForegroundPackage during long idle-event sessions.
+/// - Verifies Usage Access permission via AppOpsManager on every poll and clears frozen state on revocation.
+/// - Guards against wall-clock rollback, uses 15-minute cold-start lookback + QueryUsageStats fallback,
+///   and prunes stale/API-26-28 split-screen entries so exited games never stick as visible.
 /// - Lowercases PlatformId on ingest ([P1-7]).
-/// - Decouples split-screen multi-resume via activeVisibleStack (removes ONLY on ActivityStopped) ([P2-2]).
 /// - Detects dialer/InCallUI surfaces for 45s CallOrDialer hold without READ_PHONE_STATE ([P1-4]).
-/// - Discovers launchable apps strictly via &lt;queries&gt; ACTION_MAIN/CATEGORY_LAUNCHER (zero QUERY_ALL_PACKAGES).
+/// - Discovers launchable and Home apps strictly via &lt;queries&gt; (zero QUERY_ALL_PACKAGES).
 /// </summary>
 public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
 {
     private static readonly TimeSpan ActivePollInterval = TimeSpan.FromMilliseconds(2500);
-    private const long InitialLookbackMs = 60_000;
-    private const long OverlapWindowMs = 5_000;
+    private const long InitialLookbackMs = 15 * 60_000L;
+    private const long UsageStatsFallbackLookbackMs = 60 * 60_000L;
+    private const long OverlapWindowMs = 5_000L;
+    private const long StaleSplitScreenPausedMs = 45_000L;
     private const int MaxDedupEntries = 512;
-    private const int MaxSplitScreenStackDepth = 3;
 
     // Wire-stable UsageEvents.Event constants across API 26-36 (avoids CA1416 on API 28/29 enum aliases)
     private const int EventActivityResumed = 1;       // MOVE_TO_FOREGROUND / ACTIVITY_RESUMED
@@ -43,8 +45,10 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
     private readonly DiagnosticRingBuffer? _diagnostics;
     private readonly string _ownPackageName;
     private readonly UsageStatsManager? _usageStatsManager;
+    private readonly AppOpsManager? _appOpsManager;
     private readonly PowerManager? _powerManager;
     private readonly KeyguardManager? _keyguardManager;
+    private readonly int _maxSplitScreenStackDepth;
 
     private readonly Lock _stateLock = new();
     private readonly LinkedList<VisiblePackageEntry> _activeVisibleStack = new();
@@ -58,6 +62,7 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
     private long _lastSystemPackagesRefreshTs;
 
     private long _lastProcessedEventTsMs;
+    private bool _hasSeededInitialState;
     private string? _currentForegroundPackage;
     private string? _activeCallOrDialerPackage;
     private bool _disposed;
@@ -73,8 +78,13 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         _ownPackageName = (context.PackageName ?? string.Empty).ToLowerInvariant();
 
         _usageStatsManager = context.GetSystemService(Context.UsageStatsService) as UsageStatsManager;
+        _appOpsManager = context.GetSystemService(Context.AppOpsService) as AppOpsManager;
         _powerManager = context.GetSystemService(Context.PowerService) as PowerManager;
         _keyguardManager = context.GetSystemService(Context.KeyguardService) as KeyguardManager;
+
+        // API 26-28 never emit ACTIVITY_STOPPED(23), so keep single-stack to prevent leaked split-screen state.
+        // API 29-36 support 2-pane split-screen with ACTIVITY_STOPPED + paused staleness pruning.
+        _maxSplitScreenStackDepth = OperatingSystem.IsAndroidVersionAtLeast(29) ? 2 : 1;
 
         RefreshTransientSystemPackages();
     }
@@ -96,8 +106,7 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         {
             lock (_stateLock)
             {
-                _activeVisibleStack.Clear();
-                _activeCallOrDialerPackage = null;
+                ClearObservedStateLocked();
             }
         }
 
@@ -116,6 +125,11 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
 
     public async IAsyncEnumerable<ActivitySnapshot> WatchAsync([EnumeratorCancellation] CancellationToken ct)
     {
+        lock (_stateLock)
+        {
+            _hasSeededInitialState = false;
+        }
+
         while (!ct.IsCancellationRequested)
         {
             if (!IsScreenInteractiveUnlocked())
@@ -199,8 +213,8 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
 
                 if (displayName.Length == 0)
                     displayName = pkg;
-
-                _labelCache[pkg] = displayName;
+                else if (!string.Equals(displayName, pkg, StringComparison.Ordinal))
+                    _labelCache[pkg] = displayName;
 
                 bool isBlocked = HardSensitiveDenylist.IsBlockedApp(PlatformKind.Android, pkg);
                 string? matchedPresetId = PresetCatalog.FindByPlatformId(PlatformKind.Android, pkg)?.PresetId;
@@ -237,13 +251,43 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
             return null;
 
         long nowMono = _time.GetTimestamp();
+
+        // [P1-6] Check Usage Access permission on every poll: Android typically returns an empty UsageEvents
+        // list rather than throwing SecurityException when revoked, which would otherwise freeze the last game forever.
+        if (!HasUsageAccessPermission())
+        {
+            bool hadState;
+            lock (_stateLock)
+            {
+                hadState = _currentForegroundPackage is not null
+                    || _activeVisibleStack.Count > 0
+                    || _activeCallOrDialerPackage is not null;
+                ClearObservedStateLocked();
+                _hasSeededInitialState = false;
+                _lastProcessedEventTsMs = 0;
+            }
+
+            return hadState ? BuildCurrentSnapshot(nowMono) : null;
+        }
+
         if (_time.GetElapsedTime(_lastSystemPackagesRefreshTs) > TimeSpan.FromMinutes(10))
             RefreshTransientSystemPackages();
 
         long nowMs = Java.Lang.JavaSystem.CurrentTimeMillis();
         long startMs;
+        bool isInitialPoll;
         lock (_stateLock)
         {
+            // [P2-3] Protect against wall-clock rollback pinning _lastProcessedEventTsMs in the future
+            if (_lastProcessedEventTsMs > nowMs + OverlapWindowMs)
+            {
+                _lastProcessedEventTsMs = 0;
+                _dedupSet.Clear();
+                _dedupQueue.Clear();
+                _hasSeededInitialState = false;
+            }
+
+            isInitialPoll = !_hasSeededInitialState;
             startMs = _lastProcessedEventTsMs > 0
                 ? Math.Max(0, _lastProcessedEventTsMs - OverlapWindowMs)
                 : Math.Max(0, nowMs - InitialLookbackMs);
@@ -255,115 +299,214 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         UsageEvents? events = null;
         try
         {
-            if (OperatingSystem.IsAndroidVersionAtLeast(35))
+            try
             {
-                using UsageEventsQuery query = new UsageEventsQuery.Builder(startMs, nowMs)
-                    .SetEventTypes(
-                        (int)UsageEventType.ActivityResumed,
-                        (int)UsageEventType.ActivityPaused,
-                        (int)UsageEventType.ActivityStopped,
-                        (int)UsageEventType.ScreenNonInteractive,
-                        (int)UsageEventType.KeyguardShown)
-                    .Build();
-                events = _usageStatsManager.QueryEvents(query);
+                if (OperatingSystem.IsAndroidVersionAtLeast(35))
+                {
+                    using UsageEventsQuery query = new UsageEventsQuery.Builder(startMs, nowMs)
+                        .SetEventTypes(
+                            (int)UsageEventType.ActivityResumed,
+                            (int)UsageEventType.ActivityPaused,
+                            (int)UsageEventType.ActivityStopped,
+                            (int)UsageEventType.ScreenNonInteractive,
+                            (int)UsageEventType.KeyguardShown)
+                        .Build();
+                    events = _usageStatsManager.QueryEvents(query);
+                }
+                else
+                {
+                    events = _usageStatsManager.QueryEvents(startMs, nowMs);
+                }
+            }
+            catch (Java.Lang.SecurityException)
+            {
+                lock (_stateLock)
+                {
+                    ClearObservedStateLocked();
+                    _hasSeededInitialState = false;
+                }
+                return BuildCurrentSnapshot(nowMono);
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Record(DiagnosticLevel.Warning, "Monitor", "USAGE_QUERY_FAILED",
+                    $"UsageStatsManager.QueryEvents failed: {ex.GetType().Name}.");
+                return null;
+            }
+
+            bool sawLifecycleEvent = false;
+            if (events is not null)
+            {
+                using var ev = new UsageEvents.Event();
+                long maxSeenTs = _lastProcessedEventTsMs;
+
+                lock (_stateLock)
+                {
+                    while (events.HasNextEvent)
+                    {
+                        if (!events.GetNextEvent(ev))
+                            break;
+
+                        long ts = ev.TimeStamp;
+                        if (ts > maxSeenTs && ts <= nowMs + 5_000L)
+                            maxSeenTs = ts;
+
+                        string rawPkg = ev.PackageName ?? string.Empty;
+                        string pkg = rawPkg.ToLowerInvariant();
+                        UsageEventType type = ev.EventType;
+
+                        var dedupKey = new EventDedupKey(ts, pkg, (int)type);
+                        if (!TryRememberEventLocked(dedupKey))
+                            continue;
+
+                        if (ProcessUsageEventLocked(pkg, type, ts))
+                            sawLifecycleEvent = true;
+                    }
+
+                    long clampedMax = Math.Min(maxSeenTs, nowMs);
+                    if (clampedMax > _lastProcessedEventTsMs)
+                        _lastProcessedEventTsMs = clampedMax;
+
+                    PruneStaleSplitScreenEntriesLocked(nowMs);
+                }
             }
             else
             {
-                events = _usageStatsManager.QueryEvents(startMs, nowMs);
-            }
-        }
-        catch (Java.Lang.SecurityException)
-        {
-            // Usage Access permission not granted yet
-            return null;
-        }
-        catch (Exception ex)
-        {
-            _diagnostics?.Record(DiagnosticLevel.Warning, "Monitor", "USAGE_QUERY_FAILED",
-                $"UsageStatsManager.QueryEvents failed: {ex.GetType().Name}.");
-            return null;
-        }
-
-        if (events is not null)
-        {
-            using var ev = new UsageEvents.Event();
-            long maxSeenTs = _lastProcessedEventTsMs;
-
-            lock (_stateLock)
-            {
-                while (events.HasNextEvent)
+                lock (_stateLock)
                 {
-                    if (!events.GetNextEvent(ev))
-                        break;
+                    PruneStaleSplitScreenEntriesLocked(nowMs);
+                }
+            }
 
-                    long ts = ev.TimeStamp;
-                    if (ts > maxSeenTs)
-                        maxSeenTs = ts;
-
-                    string rawPkg = ev.PackageName ?? string.Empty;
-                    string pkg = rawPkg.ToLowerInvariant();
-                    UsageEventType type = ev.EventType;
-
-                    var dedupKey = new EventDedupKey(ts, pkg, (int)type);
-                    if (!TryRememberEventLocked(dedupKey))
-                        continue;
-
-                    ProcessUsageEventLocked(pkg, type, ts);
+            // [P1-6] Cold-start fallback: if no usage events arrived in the 15-minute lookback window
+            // (e.g., user launched a long game session before starting/restarting the service), consult QueryUsageStats.
+            if (isInitialPoll)
+            {
+                bool needsFallback;
+                lock (_stateLock)
+                {
+                    needsFallback = !sawLifecycleEvent && _currentForegroundPackage is null;
+                    _hasSeededInitialState = true;
                 }
 
-                if (maxSeenTs > _lastProcessedEventTsMs)
-                    _lastProcessedEventTsMs = maxSeenTs;
+                if (needsFallback)
+                    TrySeedForegroundFromUsageStats(nowMs);
             }
+        }
+        finally
+        {
+            events?.Dispose();
         }
 
         return BuildCurrentSnapshot(nowMono);
     }
 
-    private void ProcessUsageEventLocked(string normalizedPackage, UsageEventType eventType, long eventTsMs)
+    private void TrySeedForegroundFromUsageStats(long nowMs)
+    {
+        if (_usageStatsManager is null)
+            return;
+
+        IList<UsageStats>? stats;
+        try
+        {
+            long beginMs = Math.Max(0, nowMs - UsageStatsFallbackLookbackMs);
+            stats = _usageStatsManager.QueryUsageStats(UsageStatsInterval.Best, beginMs, nowMs);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (stats is null || stats.Count == 0)
+            return;
+
+        lock (_stateLock)
+        {
+            if (_currentForegroundPackage is not null)
+                return;
+
+            string? bestPkg = null;
+            long bestLastUsed = 0;
+
+            foreach (UsageStats stat in stats)
+            {
+                string? rawPkg = stat.PackageName;
+                if (string.IsNullOrWhiteSpace(rawPkg))
+                    continue;
+
+                long lastUsed = stat.LastTimeUsed;
+                if (lastUsed <= 0 || lastUsed > nowMs + 5_000L)
+                    continue;
+
+                string pkg = rawPkg.ToLowerInvariant();
+                if (IsOverlayTransientSurfaceLocked(pkg))
+                    continue;
+
+                if (lastUsed > bestLastUsed)
+                {
+                    bestLastUsed = lastUsed;
+                    bestPkg = pkg;
+                }
+            }
+
+            if (bestPkg is null
+                || _homeLauncherPackages.Contains(bestPkg)
+                || HardSensitiveDenylist.IsCallOrDialerPackage(bestPkg))
+            {
+                return;
+            }
+
+            PromoteVisiblePackageLocked(bestPkg, bestLastUsed);
+            _currentForegroundPackage = bestPkg;
+        }
+    }
+
+    private bool ProcessUsageEventLocked(string normalizedPackage, UsageEventType eventType, long eventTsMs)
     {
         switch ((int)eventType)
         {
             case EventScreenNonInteractive:
             case EventKeyguardShown:
-                _activeVisibleStack.Clear();
-                _activeCallOrDialerPackage = null;
-                break;
+                ClearObservedStateLocked();
+                return true;
 
             case EventActivityResumed:
                 if (string.IsNullOrEmpty(normalizedPackage))
-                    return;
+                    return false;
 
                 if (HardSensitiveDenylist.IsCallOrDialerPackage(normalizedPackage))
                 {
                     _activeCallOrDialerPackage = normalizedPackage;
                     _currentForegroundPackage = normalizedPackage;
-                    return;
+                    return true;
                 }
 
                 // Returning from call/dialer
                 _activeCallOrDialerPackage = null;
 
                 if (IsOverlayTransientSurfaceLocked(normalizedPackage))
-                    return;
+                    return false;
 
                 if (_homeLauncherPackages.Contains(normalizedPackage))
                 {
-                    _activeVisibleStack.Clear();
-                    _currentForegroundPackage = null;
-                    return;
+                    ClearObservedStateLocked();
+                    return true;
                 }
 
                 PromoteVisiblePackageLocked(normalizedPackage, eventTsMs);
                 _currentForegroundPackage = normalizedPackage;
-                break;
+                return true;
 
             case EventActivityPaused:
-                // Intentionally keep in _activeVisibleStack so multi-resume split-screen games stay alive!
-                break;
+                if (string.IsNullOrEmpty(normalizedPackage))
+                    return false;
+
+                MarkVisiblePackagePausedLocked(normalizedPackage, eventTsMs);
+                return false;
 
             case EventActivityStopped:
                 if (string.IsNullOrEmpty(normalizedPackage))
-                    return;
+                    return false;
 
                 if (_activeCallOrDialerPackage == normalizedPackage)
                     _activeCallOrDialerPackage = null;
@@ -374,18 +517,66 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
                 {
                     _currentForegroundPackage = _activeVisibleStack.First?.Value.Package;
                 }
-                break;
+                return true;
+
+            default:
+                return false;
         }
+    }
+
+    private void ClearObservedStateLocked()
+    {
+        _activeVisibleStack.Clear();
+        _currentForegroundPackage = null;
+        _activeCallOrDialerPackage = null;
     }
 
     private void PromoteVisiblePackageLocked(string pkg, long resumedTsMs)
     {
         RemoveVisiblePackageLocked(pkg);
-        _activeVisibleStack.AddFirst(new VisiblePackageEntry(pkg, resumedTsMs));
+        _activeVisibleStack.AddFirst(new VisiblePackageEntry(pkg, resumedTsMs, PausedAtMs: 0));
 
-        // Prune stale entries after 2+ unrelated full-screen resumptions (keeps 2-3 split-screen panes intact)
-        while (_activeVisibleStack.Count > MaxSplitScreenStackDepth)
+        // API 26-28: single-stack (depth 1). API 29-36: up to 2 split-screen panes.
+        while (_activeVisibleStack.Count > _maxSplitScreenStackDepth)
             _activeVisibleStack.RemoveLast();
+    }
+
+    private void MarkVisiblePackagePausedLocked(string pkg, long pausedTsMs)
+    {
+        LinkedListNode<VisiblePackageEntry>? node = _activeVisibleStack.First;
+        while (node is not null)
+        {
+            if (string.Equals(node.Value.Package, pkg, StringComparison.Ordinal))
+            {
+                node.Value = node.Value with { PausedAtMs = pausedTsMs };
+                return;
+            }
+
+            node = node.Next;
+        }
+    }
+
+    private void PruneStaleSplitScreenEntriesLocked(long nowMs)
+    {
+        if (_activeVisibleStack.Count <= 1)
+            return;
+
+        LinkedListNode<VisiblePackageEntry>? node = _activeVisibleStack.First;
+        while (node is not null)
+        {
+            LinkedListNode<VisiblePackageEntry>? next = node.Next;
+            VisiblePackageEntry entry = node.Value;
+
+            // Keep the active foreground entry intact; prune non-foreground paused entries that missed ACTIVITY_STOPPED
+            if (!string.Equals(entry.Package, _currentForegroundPackage, StringComparison.Ordinal)
+                && entry.PausedAtMs > 0
+                && nowMs - entry.PausedAtMs >= StaleSplitScreenPausedMs)
+            {
+                _activeVisibleStack.Remove(node);
+            }
+
+            node = next;
+        }
     }
 
     private void RemoveVisiblePackageLocked(string pkg)
@@ -397,6 +588,26 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
             if (string.Equals(node.Value.Package, pkg, StringComparison.Ordinal))
                 _activeVisibleStack.Remove(node);
             node = next;
+        }
+    }
+
+    private bool HasUsageAccessPermission()
+    {
+        if (_appOpsManager is null)
+            return false;
+
+        try
+        {
+            int uid = global::Android.OS.Process.MyUid();
+            string pkg = _context.PackageName ?? string.Empty;
+            AppOpsManagerMode mode = OperatingSystem.IsAndroidVersionAtLeast(29)
+                ? UnsafeCheckOpNoThrowCompat(_appOpsManager, uid, pkg)
+                : CheckOpNoThrowLegacy(_appOpsManager, uid, pkg);
+            return mode == AppOpsManagerMode.Allowed;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -516,13 +727,17 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
                 : GetApplicationInfoLegacy(pm, normalizedPackage);
 
             string? label = appInfo is not null ? pm.GetApplicationLabel(appInfo)?.Trim() : null;
-            string resolved = string.IsNullOrEmpty(label) ? normalizedPackage : label;
-            _labelCache[normalizedPackage] = resolved;
-            return resolved;
+            if (!string.IsNullOrEmpty(label))
+            {
+                _labelCache[normalizedPackage] = label;
+                return label;
+            }
+
+            return normalizedPackage;
         }
         catch
         {
-            _labelCache[normalizedPackage] = normalizedPackage;
+            // [P2-3] Never permanently cache the raw package name on transient PackageManager lookup failure
             return normalizedPackage;
         }
     }
@@ -604,13 +819,19 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         }
     }
 
-#pragma warning disable CA1422 // Legacy API < 33 fallback guarded by OperatingSystem.IsAndroidVersionAtLeast(33)
+#pragma warning disable CA1416, CA1422 // API-level guarded compat wrappers
+    private static AppOpsManagerMode UnsafeCheckOpNoThrowCompat(AppOpsManager appOps, int uid, string packageName)
+        => appOps.UnsafeCheckOpNoThrow(AppOpsManager.OpstrGetUsageStats, uid, packageName);
+
+    private static AppOpsManagerMode CheckOpNoThrowLegacy(AppOpsManager appOps, int uid, string packageName)
+        => appOps.CheckOpNoThrow(AppOpsManager.OpstrGetUsageStats, uid, packageName);
+
     private static IList<ResolveInfo>? QueryIntentActivitiesLegacy(PackageManager pm, Intent intent)
         => pm.QueryIntentActivities(intent, (PackageInfoFlags)0);
 
     private static ApplicationInfo? GetApplicationInfoLegacy(PackageManager pm, string packageName)
         => pm.GetApplicationInfo(packageName, (PackageInfoFlags)0);
-#pragma warning restore CA1422
+#pragma warning restore CA1416, CA1422
 
     public void Dispose()
     {
@@ -620,6 +841,6 @@ public sealed class AndroidActivityMonitor : IActivityMonitor, IDisposable
         _screenWakeSignal.Dispose();
     }
 
-    private readonly record struct VisiblePackageEntry(string Package, long ResumedTsMs);
+    private readonly record struct VisiblePackageEntry(string Package, long ResumedTsMs, long PausedAtMs);
     private readonly record struct EventDedupKey(long TimeStamp, string PackageName, int EventType);
 }

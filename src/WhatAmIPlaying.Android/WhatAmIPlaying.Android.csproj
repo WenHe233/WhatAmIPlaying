@@ -13,6 +13,8 @@
     <AndroidUseDesignerAssembly>true</AndroidUseDesignerAssembly>
     <!-- Do NOT enable InvariantGlobalization: Semi.Avalonia / Ursa require zh-CN & en-US CultureInfo -->
     <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- Ensure subsetted NotoSansSC-*.ttf AndroidAssets stay DEFLATE-compressed inside APK (never uncompressed) -->
+    <AndroidStoreUncompressedFileExtensions></AndroidStoreUncompressedFileExtensions>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

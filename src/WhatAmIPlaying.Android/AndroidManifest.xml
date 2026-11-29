@@ -16,11 +16,15 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Zero QUERY_ALL_PACKAGES: strictly discover user-launchable launcher apps only -->
+    <!-- Zero QUERY_ALL_PACKAGES: strictly discover user-launchable launcher apps and Home launchers only -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
         </intent>
     </queries>
 

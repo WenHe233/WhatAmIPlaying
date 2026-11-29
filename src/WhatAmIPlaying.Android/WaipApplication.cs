@@ -1,3 +1,4 @@
+using System.Net;
 using Android.App;
 using Android.Content;
 using Android.Runtime;
@@ -15,7 +16,7 @@ using WhatAmIPlaying.Sync;
 namespace WhatAmIPlaying.Android;
 
 /// <summary>
-/// Process-wide Android Application singleton ([P0-6]).
+/// Process-wide Android Application singleton ([P0-6], [P0-8]).
 /// STRICTLY Avalonia-free: boot/QS-tile/FGS startups NEVER initialize Avalonia, Skia, or GPU surfaces!
 /// </summary>
 [Register("io/github/wenhe233/whatamiplaying/WaipApplication")]
@@ -29,6 +30,8 @@ public sealed class WaipApplication : Application
     private static bool _initialized;
     private static bool _supervisorStarted;
 
+    private static Context? _appContext;
+    private static AndroidSystemProxyResolver? _proxyResolver;
     private static DiagnosticRingBuffer? _diagnostics;
     private static LocalConfigStore? _configStore;
     private static AndroidSecureCredentialStore? _credentialStore;
@@ -88,6 +91,7 @@ public sealed class WaipApplication : Application
                 return;
 
             Context appCtx = context.ApplicationContext ?? context;
+            _appContext = appCtx;
             TimeProvider time = TimeProvider.System;
 
             string baseStorageDir = appCtx.NoBackupFilesDir?.AbsolutePath
@@ -95,23 +99,31 @@ public sealed class WaipApplication : Application
                 ?? throw new InvalidOperationException("Unable to resolve Android private app storage directory.");
             string configDir = Path.Combine(baseStorageDir, "config");
 
+            _proxyResolver = new AndroidSystemProxyResolver(appCtx);
+            Func<IWebProxy?> systemProxyProvider = _proxyResolver.ResolveCurrentProxy;
+
             _diagnostics = new DiagnosticRingBuffer(time);
             _configStore = new LocalConfigStore(configDir, PlatformKind.Android, time);
             _credentialStore = new AndroidSecureCredentialStore(appCtx, _diagnostics);
-            _steamPort = SteamPresencePortFactory.Create(time, _diagnostics);
+            _credentialStore.SteamCredentialsSaved += OnSteamCredentialsSaved;
+
+            _steamPort = SteamPresencePortFactory.Create(time, _diagnostics, systemProxyProvider);
 
             _activityMonitor = new AndroidActivityMonitor(appCtx, time, _diagnostics);
             _mediaMonitor = new AndroidMediaSessionMonitor(
                 appCtx,
                 time,
                 getAppConfig: static () => _supervisor?.CurrentAppConfig ?? AppConfig.CreateDefault(),
-                diagnostics: _diagnostics);
+                diagnostics: _diagnostics,
+                getLocalConfig: static () => _supervisor?.CurrentLocalConfig
+                    ?? LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Android)));
             _idleMonitor = new AndroidIdleStateMonitor(
                 appCtx,
                 time,
                 _activityMonitor,
                 _mediaMonitor,
-                getLocalConfig: static () => _supervisor?.CurrentLocalConfig ?? LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Android)),
+                getLocalConfig: static () => _supervisor?.CurrentLocalConfig
+                    ?? LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Android)),
                 diagnostics: _diagnostics);
             _localSteamDetector = new AndroidLocalSteamDetector();
             _networkMonitor = new AndroidNetworkStateMonitor(appCtx, time, _diagnostics);
@@ -130,7 +142,12 @@ public sealed class WaipApplication : Application
                 _diagnostics,
                 appVersion: AppVersion);
 
-            _syncService = new ConfigSyncService(_configStore, _credentialStore, time, _diagnostics);
+            _syncService = new ConfigSyncService(
+                _configStore,
+                _credentialStore,
+                time,
+                _diagnostics,
+                systemProxyProvider: systemProxyProvider);
 
             _controller = new LocalAppController(
                 PlatformKind.Android,
@@ -158,13 +175,13 @@ public sealed class WaipApplication : Application
 
     public static async Task EnsureSupervisorStartedAsync(CancellationToken ct = default)
     {
-        if (_supervisorStarted)
+        if (_supervisorStarted && _supervisor is { IsRunning: true })
             return;
 
         await SupervisorStartLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_supervisorStarted)
+            if (_supervisorStarted && Supervisor.IsRunning)
                 return;
 
             await Supervisor.StartAsync(ct).ConfigureAwait(false);
@@ -174,6 +191,65 @@ public sealed class WaipApplication : Application
         {
             SupervisorStartLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Cleanly stops all 6 Supervisor monitoring loops and disconnects Steam CM, resetting
+    /// <see cref="_supervisorStarted"/> so reopening the app or tapping the Quick Settings Tile
+    /// reliably restarts monitoring and Steam connectivity ([P0-8]).
+    /// </summary>
+    public static async Task StopSupervisorAsync(CancellationToken ct = default)
+    {
+        await SupervisorStartLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_supervisor is not null)
+            {
+                await _supervisor.StopAsync(ct).ConfigureAwait(false);
+            }
+
+            _supervisorStarted = false;
+        }
+        finally
+        {
+            SupervisorStartLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Starts or restores <see cref="PresenceSyncService"/> ONLY when it is already running or valid
+    /// Steam credentials exist — preventing unsolicited Foreground Service startup before sign-in ([P0-8]).
+    /// </summary>
+    public static async Task<bool> TryStartPresenceServiceIfSignedInAsync(
+        Context context,
+        bool restoreDismissedNotice = false,
+        CancellationToken ct = default)
+    {
+        if (PresenceSyncService.IsRunning)
+        {
+            return TryStartPresenceService(context, restoreDismissedNotice);
+        }
+
+        bool hasAccount = _supervisor?.GetDashboardSnapshot().SignedInAccount is not null;
+        if (!hasAccount)
+        {
+            try
+            {
+                CredentialReadResult<SteamCredentials> cred = await CredentialStore
+                    .ReadSteamCredentialsAsync(ct)
+                    .ConfigureAwait(false);
+                hasAccount = cred.Status == CredentialReadStatus.Found && cred.Value is not null;
+            }
+            catch
+            {
+                hasAccount = false;
+            }
+        }
+
+        if (!hasAccount)
+            return false;
+
+        return TryStartPresenceService(context, restoreDismissedNotice);
     }
 
     public static bool TryStartPresenceService(Context context, bool restoreDismissedNotice = false)
@@ -198,22 +274,53 @@ public sealed class WaipApplication : Application
         }
     }
 
+    private static void OnSteamCredentialsSaved()
+    {
+        Context? appCtx = _appContext;
+        if (appCtx is null)
+            return;
+
+        _ = StartPresenceAfterSignInAsync(appCtx);
+    }
+
+    private static async Task StartPresenceAfterSignInAsync(Context appCtx)
+    {
+        try
+        {
+            await EnsureSupervisorStartedAsync().ConfigureAwait(false);
+            TryStartPresenceService(appCtx, restoreDismissedNotice: true);
+        }
+        catch
+        {
+        }
+    }
+
     private static async Task RequestServiceStopAsync(Context appCtx, CancellationToken ct)
     {
         try
         {
+            // Stop the live notification observer first so clearing presence never re-posts the notification
+            await PresenceSyncService.PrepareExternalStopAsync().ConfigureAwait(false);
+
             using var flushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            flushCts.CancelAfter(SteamSessionSupervisor.StandbyDisconnectFlushTimeout);
-            await Supervisor.ForceClearPresenceAsync(flushCts.Token).ConfigureAwait(false);
-            await SteamPort.DisconnectAsync(flushCts.Token).ConfigureAwait(false);
+            flushCts.CancelAfter(SteamSessionSupervisor.StandbyDisconnectFlushTimeout + TimeSpan.FromSeconds(1));
+            await StopSupervisorAsync(flushCts.Token).ConfigureAwait(false);
         }
         catch
         {
         }
 
-        using var stopIntent = new Intent();
-        stopIntent.SetComponent(new ComponentName(appCtx, Java.Lang.Class.FromType(typeof(PresenceSyncService))));
-        appCtx.StopService(stopIntent);
+        try
+        {
+            using var stopIntent = new Intent();
+            stopIntent.SetComponent(new ComponentName(appCtx, Java.Lang.Class.FromType(typeof(PresenceSyncService))));
+            appCtx.StopService(stopIntent);
+        }
+        catch
+        {
+        }
+
+        PresenceSyncService.RequestQuickTileRefresh(appCtx);
     }
 
     private static T EnsureReady<T>(T? value) where T : class

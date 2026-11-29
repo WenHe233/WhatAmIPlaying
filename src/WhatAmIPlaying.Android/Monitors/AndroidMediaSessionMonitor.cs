@@ -6,6 +6,7 @@ using Android.Content.PM;
 using Android.Media;
 using Android.Media.Session;
 using Android.OS;
+using AndroidX.Core.App;
 using WhatAmIPlaying.Android.Services;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ports;
@@ -16,18 +17,25 @@ using MediaController = Android.Media.Session.MediaController;
 namespace WhatAmIPlaying.Android.Monitors;
 
 /// <summary>
-/// 100% event-driven Android MediaSessionManager monitor backed by MediaSessionAuthService component token.
-/// Attaches MediaController.Callback ONLY to allowlisted music packages (zero notification text reading).
+/// 100% event-driven Android MediaSessionManager monitor backed by MediaSessionAuthService component token
+/// ([P0-7], [P1-7], [P2-1]).
+/// Attaches MediaController.Callback ONLY to allowlisted music packages (zero notification text reading),
+/// orders sessions using a monotonic sequence counter (never truncating timestamps), disposes replaced/filtered
+/// MediaController JNI wrappers cleanly, and raises <see cref="MediaTrackOrPlaybackChanged"/> for track skips.
 /// </summary>
 public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposable
 {
+    private static readonly TimeSpan RebindThrottleInterval = TimeSpan.FromSeconds(30);
+
     private readonly Context _context;
     private readonly TimeProvider _time;
     private readonly Func<AppConfig> _getAppConfig;
+    private readonly Func<LocalDeviceConfig>? _getLocalConfig;
     private readonly DiagnosticRingBuffer? _diagnostics;
     private readonly MediaSessionManager? _mediaSessionManager;
     private readonly ComponentName _listenerComponent;
     private readonly Handler _mainHandler;
+    private readonly string _ownPackageName;
 
     private readonly Lock _syncLock = new();
     private readonly Dictionary<string, TrackedController> _trackedControllers = new(StringComparer.Ordinal);
@@ -41,6 +49,9 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
 
     private ActiveSessionsListener? _sessionsListener;
     private bool _listenerRegistered;
+    private long _updateSequence;
+    private long _lastRebindRequestTs;
+    private MediaChangeFingerprint _lastFingerprint;
     private volatile bool _isCurrentlyPlaying;
     private bool _disposed;
 
@@ -48,12 +59,15 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
         Context context,
         TimeProvider timeProvider,
         Func<AppConfig> getAppConfig,
-        DiagnosticRingBuffer? diagnostics = null)
+        DiagnosticRingBuffer? diagnostics = null,
+        Func<LocalDeviceConfig>? getLocalConfig = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _time = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _getAppConfig = getAppConfig ?? throw new ArgumentNullException(nameof(getAppConfig));
         _diagnostics = diagnostics;
+        _getLocalConfig = getLocalConfig;
+        _ownPackageName = context.PackageName ?? string.Empty;
 
         _mediaSessionManager = context.GetSystemService(Context.MediaSessionService) as MediaSessionManager;
         _listenerComponent = new ComponentName(context, Java.Lang.Class.FromType(typeof(MediaSessionAuthService)));
@@ -63,6 +77,12 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
     public bool IsCurrentlyPlaying => _isCurrentlyPlaying;
 
     public event Action<bool>? PlaybackActiveChanged;
+
+    /// <summary>
+    /// Raised whenever playback state or track metadata (source, title, artist, album) changes,
+    /// including consecutive track skips (playing -> playing) ([P0-7]).
+    /// </summary>
+    public event Action<MediaSnapshot?>? MediaTrackOrPlaybackChanged;
 
     public async IAsyncEnumerable<MediaSnapshot?> WatchAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -75,15 +95,35 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
     }
 
     /// <summary>
-    /// Attaches (or re-attaches) to MediaSessionManager when Notification Access is granted or
-    /// MediaSessionAuthService.OnListenerConnected fires. Gracefully no-ops if permission is not granted.
+    /// Actively re-attaches to MediaSessionManager, requests NotificationListenerService rebind when
+    /// Music Sync is enabled and authorized, and re-filters current sessions against AllowedMediaSources ([P1-7]).
     /// </summary>
     public void RefreshBinding()
     {
         if (_disposed || _mediaSessionManager is null)
             return;
 
-        IList<MediaController>? activeControllers;
+        bool mediaSyncEnabled = _getLocalConfig?.Invoke().MediaSyncEnabled ?? true;
+        if (!mediaSyncEnabled)
+        {
+            bool hadState;
+            lock (_syncLock)
+            {
+                if (_disposed)
+                    return;
+
+                hadState = _trackedControllers.Count > 0 || _isCurrentlyPlaying;
+                ClearControllersLocked();
+            }
+
+            if (hadState)
+                UpdatePlayingStateAndPublish(null, isPlaying: false);
+            return;
+        }
+
+        bool shouldRequestRebind = false;
+        bool securityExceptionCaught = false;
+        IList<MediaController>? activeControllers = null;
         lock (_syncLock)
         {
             if (_disposed)
@@ -96,17 +136,23 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                     _sessionsListener ??= new ActiveSessionsListener(this);
                     _mediaSessionManager.AddOnActiveSessionsChangedListener(_sessionsListener, _listenerComponent, _mainHandler);
                     _listenerRegistered = true;
+
+                    if (HasNotificationListenerAccess() && ShouldThrottlePassedRebindLocked())
+                    {
+                        shouldRequestRebind = true;
+                        _lastRebindRequestTs = _time.GetTimestamp();
+                    }
                 }
 
                 activeControllers = _mediaSessionManager.GetActiveSessions(_listenerComponent);
             }
             catch (Java.Lang.SecurityException)
             {
-                // Notification Access not granted yet — Music Sync is opt-in and OFF by default
+                // Notification Access not granted yet — Music Sync is opt-in and OFF by default.
+                // Publish state strictly outside _syncLock ([P1-4]).
                 _listenerRegistered = false;
                 ClearControllersLocked();
-                UpdatePlayingStateAndPublish(null);
-                return;
+                securityExceptionCaught = true;
             }
             catch (Exception ex)
             {
@@ -115,6 +161,15 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                 return;
             }
         }
+
+        if (securityExceptionCaught)
+        {
+            UpdatePlayingStateAndPublish(null, isPlaying: false);
+            return;
+        }
+
+        if (shouldRequestRebind)
+            PresenceSyncService.TryRequestMediaListenerRebind(_context);
 
         OnActiveSessionsChanged(activeControllers);
     }
@@ -138,13 +193,31 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
             ClearControllersLocked();
         }
 
-        UpdatePlayingStateAndPublish(null);
+        UpdatePlayingStateAndPublish(null, isPlaying: false);
     }
 
     internal void OnActiveSessionsChanged(IList<MediaController>? controllers)
     {
         if (_disposed)
+        {
+            DisposeControllerList(controllers);
             return;
+        }
+
+        bool mediaSyncEnabled = _getLocalConfig?.Invoke().MediaSyncEnabled ?? true;
+        if (!mediaSyncEnabled)
+        {
+            DisposeControllerList(controllers);
+            lock (_syncLock)
+            {
+                if (_disposed)
+                    return;
+                ClearControllersLocked();
+            }
+
+            UpdatePlayingStateAndPublish(null, isPlaying: false);
+            return;
+        }
 
         AppConfig appConfig = _getAppConfig();
         IReadOnlyList<string> allowlist = appConfig.AllowedMediaSources;
@@ -152,7 +225,10 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
         lock (_syncLock)
         {
             if (_disposed)
+            {
+                DisposeControllerList(controllers);
                 return;
+            }
 
             var incomingByKey = new Dictionary<string, MediaController>(StringComparer.Ordinal);
             if (controllers is not null)
@@ -161,18 +237,29 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                 {
                     string rawPkg = controller.PackageName ?? string.Empty;
                     if (rawPkg.Length == 0)
+                    {
+                        DisposeControllerSafely(controller);
                         continue;
+                    }
 
                     string pkg = rawPkg.ToLowerInvariant();
                     if (!CuratedMediaPlayers.IsAllowed(PlatformKind.Android, pkg, allowlist))
+                    {
+                        DisposeControllerSafely(controller);
                         continue;
+                    }
 
                     string key = BuildControllerKey(pkg, controller);
+                    if (incomingByKey.TryGetValue(key, out MediaController? duplicate))
+                    {
+                        DisposeControllerSafely(duplicate);
+                    }
+
                     incomingByKey[key] = controller;
                 }
             }
 
-            // Unregister controllers no longer active or no longer allowlisted
+            // Unregister and dispose controllers no longer active or no longer allowlisted
             var keysToRemove = new List<string>();
             foreach (string existingKey in _trackedControllers.Keys)
             {
@@ -186,11 +273,14 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                     removed.Dispose();
             }
 
-            // Register callbacks for newly added allowlisted controllers
+            // Register callbacks for newly added allowlisted controllers; dispose duplicates already tracked ([P2-1])
             foreach (var (key, controller) in incomingByKey)
             {
                 if (_trackedControllers.ContainsKey(key))
+                {
+                    DisposeControllerSafely(controller);
                     continue;
+                }
 
                 string pkg = (controller.PackageName ?? string.Empty).ToLowerInvariant();
                 var callback = new ControllerStateCallback(this, key);
@@ -202,11 +292,12 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                         pkg,
                         controller,
                         callback,
-                        _time.GetTimestamp());
+                        ++_updateSequence);
                 }
                 catch
                 {
                     callback.Dispose();
+                    DisposeControllerSafely(controller);
                 }
             }
         }
@@ -219,7 +310,7 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
         lock (_syncLock)
         {
             if (_trackedControllers.TryGetValue(controllerKey, out TrackedController? tracked))
-                tracked.LastUpdatedTs = _time.GetTimestamp();
+                tracked.UpdateSequence = ++_updateSequence;
         }
 
         RecomputeAndPublishCurrentSnapshot();
@@ -239,7 +330,8 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
     private void RecomputeAndPublishCurrentSnapshot()
     {
         MediaSnapshot? best = null;
-        long bestRank = long.MinValue;
+        int bestTier = -1;
+        long bestSequence = long.MinValue;
         bool bestIsPlaying = false;
 
         long nowMono = _time.GetTimestamp();
@@ -276,12 +368,12 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                     artist = metadata?.GetString(MediaMetadata.MetadataKeyAlbumArtist)?.Trim();
                 string? album = metadata?.GetString(MediaMetadata.MetadataKeyAlbum)?.Trim();
 
-                long rank = (isPlaying ? 1_000_000_000L : isTransientGap ? 500_000_000L : 0L)
-                            + (tracked.LastUpdatedTs & 0x0FFF_FFFF);
-
-                if (best is null || rank > bestRank)
+                // [P2-1] Compare strictly by priority tier then monotonic sequence number (zero timestamp wraparound!)
+                int tier = isPlaying ? 2 : isTransientGap ? 1 : 0;
+                if (best is null || tier > bestTier || (tier == bestTier && tracked.UpdateSequence > bestSequence))
                 {
-                    bestRank = rank;
+                    bestTier = tier;
+                    bestSequence = tracked.UpdateSequence;
                     bestIsPlaying = isPlaying;
                     best = new MediaSnapshot(
                         ObservedAtUtc: nowUtc,
@@ -302,13 +394,51 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
 
     private void UpdatePlayingStateAndPublish(MediaSnapshot? snapshot, bool isPlaying = false)
     {
-        bool previousPlaying = _isCurrentlyPlaying;
-        _isCurrentlyPlaying = isPlaying;
+        bool previousPlaying;
+        bool trackOrPlaybackChanged;
+        var nextFingerprint = snapshot is null
+            ? default
+            : new MediaChangeFingerprint(
+                snapshot.SourceAppId,
+                snapshot.Title,
+                snapshot.Artist,
+                snapshot.Album,
+                snapshot.IsPlaying,
+                snapshot.IsTransientGap);
+
+        lock (_syncLock)
+        {
+            previousPlaying = _isCurrentlyPlaying;
+            _isCurrentlyPlaying = isPlaying;
+            trackOrPlaybackChanged = nextFingerprint != _lastFingerprint;
+            _lastFingerprint = nextFingerprint;
+        }
+
         _channel.Writer.TryWrite(snapshot);
 
+        // Invoke events strictly outside _syncLock
         if (previousPlaying != isPlaying)
             PlaybackActiveChanged?.Invoke(isPlaying);
+
+        if (trackOrPlaybackChanged)
+            MediaTrackOrPlaybackChanged?.Invoke(snapshot);
     }
+
+    private bool HasNotificationListenerAccess()
+    {
+        try
+        {
+            ICollection<string>? enabled = NotificationManagerCompat.GetEnabledListenerPackages(_context);
+            return enabled is not null && enabled.Contains(_ownPackageName);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool ShouldThrottlePassedRebindLocked()
+        => _lastRebindRequestTs == 0 || _time.GetElapsedTime(_lastRebindRequestTs) >= RebindThrottleInterval;
 
     private string ResolvePlayerName(string normalizedPackage)
     {
@@ -325,13 +455,16 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
                 ? pm.GetApplicationInfo(normalizedPackage, PackageManager.ApplicationInfoFlags.Of(0))
                 : GetApplicationInfoLegacy(pm, normalizedPackage);
             string? label = info is not null ? pm.GetApplicationLabel(info)?.Trim() : null;
-            string resolved = string.IsNullOrEmpty(label) ? normalizedPackage : label;
-            _playerLabelCache[normalizedPackage] = resolved;
-            return resolved;
+            if (!string.IsNullOrEmpty(label))
+            {
+                _playerLabelCache[normalizedPackage] = label;
+                return label;
+            }
+
+            return normalizedPackage;
         }
         catch
         {
-            _playerLabelCache[normalizedPackage] = normalizedPackage;
             return normalizedPackage;
         }
     }
@@ -347,6 +480,29 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
         foreach (TrackedController tracked in _trackedControllers.Values)
             tracked.Dispose();
         _trackedControllers.Clear();
+    }
+
+    private static void DisposeControllerList(IList<MediaController>? controllers)
+    {
+        if (controllers is null)
+            return;
+
+        foreach (MediaController controller in controllers)
+            DisposeControllerSafely(controller);
+    }
+
+    private static void DisposeControllerSafely(MediaController? controller)
+    {
+        if (controller is null)
+            return;
+
+        try
+        {
+            controller.Dispose();
+        }
+        catch
+        {
+        }
     }
 
 #pragma warning disable CA1422 // Legacy API < 33 fallback guarded by OperatingSystem.IsAndroidVersionAtLeast(33)
@@ -383,6 +539,14 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
         _channel.Writer.TryComplete();
     }
 
+    private readonly record struct MediaChangeFingerprint(
+        string? SourceAppId,
+        string? Title,
+        string? Artist,
+        string? Album,
+        bool IsPlaying,
+        bool IsTransientGap);
+
     private sealed class TrackedController : IDisposable
     {
         public TrackedController(
@@ -390,20 +554,20 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
             string normalizedPackage,
             MediaController controller,
             ControllerStateCallback callback,
-            long lastUpdatedTs)
+            long updateSequence)
         {
             Key = key;
             NormalizedPackage = normalizedPackage;
             Controller = controller;
             Callback = callback;
-            LastUpdatedTs = lastUpdatedTs;
+            UpdateSequence = updateSequence;
         }
 
         public string Key { get; }
         public string NormalizedPackage { get; }
         public MediaController Controller { get; }
         public ControllerStateCallback Callback { get; }
-        public long LastUpdatedTs { get; set; }
+        public long UpdateSequence { get; set; }
 
         public void Dispose()
         {
@@ -414,7 +578,9 @@ public sealed class AndroidMediaSessionMonitor : IMediaSessionMonitor, IDisposab
             catch
             {
             }
+
             Callback.Dispose();
+            DisposeControllerSafely(Controller);
         }
     }
 

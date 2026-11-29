@@ -39,10 +39,8 @@ public sealed class BootCompletedReceiver : BroadcastReceiver
 
             LocalDeviceConfig local = await WaipApplication.ConfigStore.LoadLocalDeviceConfigAsync(cts.Token).ConfigureAwait(false);
 
-            // Auto-heal NotificationListenerService binding on MIUI/HyperOS/ColorOS after APK update
-            if (action == Intent.ActionMyPackageReplaced
-                && local.MediaSyncEnabled
-                && WaipApplication.HealthService.HasNotificationAccess())
+            // Auto-heal NotificationListenerService binding on MIUI/HyperOS/ColorOS after reboot or APK update
+            if (local.MediaSyncEnabled && WaipApplication.HealthService.HasNotificationAccess())
             {
                 PresenceSyncService.TryRequestMediaListenerRebind(appCtx);
             }

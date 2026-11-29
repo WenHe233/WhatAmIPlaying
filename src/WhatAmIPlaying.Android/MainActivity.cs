@@ -4,19 +4,27 @@ using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Runtime;
+using Android.Views;
 using AndroidX.Core.App;
 using AndroidX.Core.Content;
+using AndroidX.Core.View;
 using Avalonia;
 using Avalonia.Android;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media;
 using Avalonia.Threading;
+using WhatAmIPlaying.Android.Platform;
+using WhatAmIPlaying.Android.Services;
 using WhatAmIPlaying.UI;
 using WhatAmIPlaying.UI.ViewModels;
+using WhatAmIPlaying.UI.Views;
+using AndroidGraphicsColor = Android.Graphics.Color;
+using AndroidView = Android.Views.View;
 
 namespace WhatAmIPlaying.Android;
 
 /// <summary>
-/// Single-task Avalonia UI host Activity ([P0-6]).
+/// Single-task Avalonia UI host Activity ([P0-6], [P0-3], [P0-4], [P1-3], [P1-4], [P1-5]).
 /// Detaches ISingleViewApplicationLifetime.MainView BEFORE base.OnDestroy() so swipe-away while PresenceSyncService
 /// keeps the process alive NEVER crashes with "already has a visual parent" and cleanly unregisters Ursa OverlayDialogHost!
 /// </summary>
@@ -29,7 +37,19 @@ namespace WhatAmIPlaying.Android;
     MainLauncher = true,
     Exported = true,
     LaunchMode = LaunchMode.SingleTask,
-    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.UiMode)]
+    WindowSoftInputMode = SoftInput.AdjustResize,
+    ConfigurationChanges = ConfigChanges.Orientation
+        | ConfigChanges.ScreenSize
+        | ConfigChanges.ScreenLayout
+        | ConfigChanges.SmallestScreenSize
+        | ConfigChanges.UiMode
+        | ConfigChanges.Keyboard
+        | ConfigChanges.KeyboardHidden
+        | ConfigChanges.Navigation
+        | ConfigChanges.Density
+        | ConfigChanges.FontScale
+        | ConfigChanges.Locale
+        | ConfigChanges.LayoutDirection)]
 public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
 {
     public const string ExtraRoute = "waip.extra.route";
@@ -46,11 +66,25 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
 
     private readonly Lock _permLock = new();
     private TaskCompletionSource<bool>? _postNotificationsTcs;
+    private ContentWindowInsetsListener? _insetsListener;
+    private AndroidView? _insetsTargetView;
+    private bool? _lastDarkTheme;
 
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
         return base.CustomizeAppBuilder(builder)
-            .WithInterFont();
+            .WithInterFont()
+            .ConfigureFonts(fm => fm.AddFontCollection(new AndroidAssetCjkFontCollection()))
+            .With(new FontManagerOptions
+            {
+                FontFallbacks =
+                [
+                    new FontFallback
+                    {
+                        FontFamily = AndroidAssetCjkFontCollection.FallbackFontFamily
+                    }
+                ]
+            });
     }
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -59,25 +93,24 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         base.OnCreate(savedInstanceState);
 
         WaipApplication.PlatformUiHost.AttachActivity(this);
-        _ = WaipApplication.EnsureSupervisorStartedAsync();
-        WaipApplication.TryStartPresenceService(this, restoreDismissedNotice: true);
+        BackRequested += OnBackRequested;
+        AttachWindowInsetsObserver();
 
-        // [P0-6] On both first launch and swipe-away re-entry (process stayed alive via PresenceSyncService),
-        // restore persisted language & theme before creating a fresh detach-safe MainShellView.
+        // Non-blocking startup: start Supervisor asynchronously and only start/restore Foreground Service
+        // if already running or signed-in credentials exist (never blindly start FGS before sign-in) ([P0-8], [P1-5]).
+        _ = EnsureSupervisorAndServiceOnLaunchAsync();
+
+        // [P0-6], [P1-5] Never block the Android UI thread with .GetAwaiter().GetResult() on disk I/O.
+        // If Supervisor is already warm in-memory (swipe-away re-entry), apply cached theme/language instantly;
+        // on cold start MainShellViewModel.InitializeAndStreamAsync applies persisted language & theme asynchronously.
         if (Avalonia.Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView
             && singleView.MainView is null)
         {
-            try
+            if (WaipApplication.Supervisor.IsRunning)
             {
-                Core.Domain.LocalDeviceConfig initialLocalConfig = WaipApplication.ConfigStore
-                    .LoadLocalDeviceConfigAsync(CancellationToken.None)
-                    .GetAwaiter()
-                    .GetResult();
-                WaipAvaloniaApp.ApplyLanguage(initialLocalConfig.UiLanguage);
-                WaipAvaloniaApp.ApplyTheme(initialLocalConfig.UiTheme);
-            }
-            catch
-            {
+                Core.Domain.LocalDeviceConfig warmConfig = WaipApplication.Supervisor.CurrentLocalConfig;
+                WaipAvaloniaApp.ApplyLanguage(warmConfig.UiLanguage);
+                WaipAvaloniaApp.ApplyTheme(warmConfig.UiTheme);
             }
 
             singleView.MainView = WaipAvaloniaApp.CreateRootView(
@@ -88,16 +121,57 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         HandleDeepLinkIntent(Intent);
     }
 
+    protected override void OnResume()
+    {
+        base.OnResume();
+
+        WaipApplication.PlatformUiHost.AttachActivity(this);
+        PushCurrentWindowInsets();
+        if (_lastDarkTheme is { } isDark)
+            ApplySystemBarThemeOnUiThread(isDark);
+
+        // [P0-6] Notify UI ViewModels returning from Android system settings so permission badges & health refresh live
+        WaipApplication.PlatformUiHost.NotifyAppResumed();
+
+        if (WaipApplication.HealthService.HasNotificationAccess())
+        {
+            WaipApplication.MediaMonitor.RefreshBinding();
+            if (WaipApplication.Supervisor.CurrentLocalConfig.MediaSyncEnabled)
+            {
+                PresenceSyncService.TryRequestMediaListenerRebind(this);
+            }
+        }
+
+        if (PresenceSyncService.IsRunning && WaipApplication.HealthService.HasPostNotificationsPermission())
+        {
+            WaipApplication.TryStartPresenceService(this, restoreDismissedNotice: true);
+        }
+    }
+
+    public override void OnWindowFocusChanged(bool hasFocus)
+    {
+        base.OnWindowFocusChanged(hasFocus);
+        if (hasFocus)
+        {
+            PushCurrentWindowInsets();
+            if (_lastDarkTheme is { } isDark)
+                ApplySystemBarThemeOnUiThread(isDark);
+        }
+    }
+
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
         Intent = intent;
-        WaipApplication.TryStartPresenceService(this, restoreDismissedNotice: true);
+        _ = EnsureSupervisorAndServiceOnLaunchAsync();
         HandleDeepLinkIntent(intent);
     }
 
     protected override void OnDestroy()
     {
+        BackRequested -= OnBackRequested;
+        DetachWindowInsetsObserver();
+
         // [P0-6] Detach visual tree BEFORE base.OnDestroy() so Ursa OverlayDialogHost.OnDetachedFromVisualTree()
         // runs cleanly and subsequent Activity launches never hit "The control already has a visual parent".
         if (Avalonia.Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView)
@@ -116,6 +190,39 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         if (level >= TrimMemory.UiHidden)
         {
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+        }
+    }
+
+    /// <summary>
+    /// Synchronizes Android status/navigation bar icon contrast and underlying window background
+    /// with the active Avalonia Light/Dark theme ([P0-4]).
+    /// </summary>
+    public void SyncSystemBarTheme(bool isDarkTheme)
+    {
+        _lastDarkTheme = isDarkTheme;
+        RunOnUiThread(() => ApplySystemBarThemeOnUiThread(isDarkTheme));
+    }
+
+    private void ApplySystemBarThemeOnUiThread(bool isDarkTheme)
+    {
+        try
+        {
+            if (IsFinishing || IsDestroyed || Window?.DecorView is not { } decorView)
+                return;
+
+            WindowInsetsControllerCompat? controller = WindowCompat.GetInsetsController(Window, decorView);
+            if (controller is not null)
+            {
+                controller.AppearanceLightStatusBars = !isDarkTheme;
+                controller.AppearanceLightNavigationBars = !isDarkTheme;
+            }
+
+            decorView.SetBackgroundColor(isDarkTheme
+                ? AndroidGraphicsColor.Rgb(0x0F, 0x17, 0x2A)
+                : AndroidGraphicsColor.Rgb(0xF8, 0xFA, 0xFC));
+        }
+        catch
+        {
         }
     }
 
@@ -175,6 +282,114 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         }
     }
 
+    private async Task EnsureSupervisorAndServiceOnLaunchAsync()
+    {
+        try
+        {
+            await WaipApplication.EnsureSupervisorStartedAsync().ConfigureAwait(false);
+            await WaipApplication.TryStartPresenceServiceIfSignedInAsync(
+                this,
+                restoreDismissedNotice: true).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnBackRequested(object? sender, AndroidBackRequestedEventArgs e)
+    {
+        if (Avalonia.Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView
+            && singleView.MainView is MainShellView shellView
+            && shellView.TryHandleBackNavigation())
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void AttachWindowInsetsObserver()
+    {
+        try
+        {
+            // Attach to android.R.id.content instead of Window.DecorView so we NEVER overwrite
+            // Avalonia's own AndroidInsetsManager listener on DecorView (preserving IInputPane / IME events!).
+            AndroidView? contentView = Window?.DecorView?.FindViewById(global::Android.Resource.Id.Content);
+            if (contentView is null)
+                return;
+
+            _insetsTargetView = contentView;
+            _insetsListener = new ContentWindowInsetsListener(this);
+            ViewCompat.SetOnApplyWindowInsetsListener(contentView, _insetsListener);
+            ViewCompat.RequestApplyInsets(contentView);
+            PushCurrentWindowInsets();
+        }
+        catch
+        {
+        }
+    }
+
+    private void DetachWindowInsetsObserver()
+    {
+        try
+        {
+            if (_insetsTargetView is not null)
+            {
+                ViewCompat.SetOnApplyWindowInsetsListener(_insetsTargetView, null);
+                _insetsTargetView = null;
+            }
+
+            _insetsListener?.Dispose();
+            _insetsListener = null;
+        }
+        catch
+        {
+        }
+    }
+
+    private void PushCurrentWindowInsets()
+    {
+        try
+        {
+            AndroidView? target = _insetsTargetView ?? Window?.DecorView;
+            if (target is null)
+                return;
+
+            WindowInsetsCompat? rootInsets = ViewCompat.GetRootWindowInsets(target);
+            if (rootInsets is not null)
+                PublishExtraSystemInsets(rootInsets, isRootSnapshot: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private void PublishExtraSystemInsets(WindowInsetsCompat insets, bool isRootSnapshot)
+    {
+        // On API 35+, edge-to-edge is system-forced, so full StatusBars|NavigationBars|DisplayCutout|CaptionBar
+        // must be represented in safe area padding (Avalonia 11.3 omits CaptionBar).
+        // On API < 35 (DecorFitsSystemWindows=true), DecorView already pads StatusBars/NavigationBars,
+        // so from a root snapshot only forward CaptionBar to prevent double padding; from content-view
+        // dispatched insets, already-consumed bars are 0 so querying the full mask captures any unconsumed cutout/caption.
+        int mask = OperatingSystem.IsAndroidVersionAtLeast(35) || !isRootSnapshot
+            ? (WindowInsetsCompat.Type.StatusBars()
+                | WindowInsetsCompat.Type.NavigationBars()
+                | WindowInsetsCompat.Type.DisplayCutout()
+                | WindowInsetsCompat.Type.CaptionBar())
+            : WindowInsetsCompat.Type.CaptionBar();
+
+        AndroidX.Core.Graphics.Insets? systemInsets = insets.GetInsets(mask);
+        if (systemInsets is null)
+            return;
+
+        double density = Math.Max(0.5, Resources?.DisplayMetrics?.Density ?? 1f);
+        var dpInsets = new Avalonia.Thickness(
+            systemInsets.Left / density,
+            systemInsets.Top / density,
+            systemInsets.Right / density,
+            systemInsets.Bottom / density);
+
+        WaipApplication.PlatformUiHost.UpdateExtraSystemInsets(dpInsets);
+    }
+
     private void CancelPendingPermissionRequest()
     {
         TaskCompletionSource<bool>? pending;
@@ -192,6 +407,8 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         string? route = intent?.GetStringExtra(ExtraRoute);
         if (string.IsNullOrWhiteSpace(route))
             return;
+
+        intent?.RemoveExtra(ExtraRoute);
 
         string normalized = route.Trim().ToLowerInvariant();
         Dispatcher.UIThread.Post(() =>
@@ -240,5 +457,29 @@ public sealed class MainActivity : AvaloniaMainActivity<WaipAvaloniaApp>
         intent.AddFlags(ActivityFlags.NewTask | ActivityFlags.ClearTop | ActivityFlags.SingleTop);
         intent.PutExtra(ExtraRoute, route);
         return intent;
+    }
+
+    private sealed class ContentWindowInsetsListener : Java.Lang.Object, IOnApplyWindowInsetsListener
+    {
+        private readonly WeakReference<MainActivity> _activityRef;
+
+        public ContentWindowInsetsListener(MainActivity activity)
+        {
+            _activityRef = new WeakReference<MainActivity>(activity);
+        }
+
+        public WindowInsetsCompat? OnApplyWindowInsets(AndroidView? v, WindowInsetsCompat? insets)
+        {
+            if (v is not null && insets is not null && _activityRef.TryGetTarget(out MainActivity? activity))
+            {
+                WindowInsetsCompat source = OperatingSystem.IsAndroidVersionAtLeast(35)
+                    ? (ViewCompat.GetRootWindowInsets(v) ?? insets)
+                    : insets;
+                activity.PublishExtraSystemInsets(source, isRootSnapshot: OperatingSystem.IsAndroidVersionAtLeast(35));
+                return ViewCompat.OnApplyWindowInsets(v, insets);
+            }
+
+            return insets;
+        }
     }
 }
