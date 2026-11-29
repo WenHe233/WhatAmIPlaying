@@ -28,6 +28,10 @@ internal sealed class PresencePacketHandler : ClientMsgHandler
     private uint _lastGamePlayedAppId;
     private ulong _lastGameId;
     private string _lastGameName = string.Empty;
+    private bool _hasLoggedPersonaChange;
+    private ObservedPersonaKind _lastLoggedPersonaKind;
+    private uint _lastLoggedOnlineInstances;
+    private ulong _lastLoggedGameId;
 
     public PresencePacketHandler(
         Action<SteamSessionEvent> emitEvent,
@@ -53,6 +57,10 @@ internal sealed class PresencePacketHandler : ClientMsgHandler
             _lastGamePlayedAppId = 0;
             _lastGameId = 0;
             _lastGameName = string.Empty;
+            _hasLoggedPersonaChange = false;
+            _lastLoggedPersonaKind = ObservedPersonaKind.Unknown;
+            _lastLoggedOnlineInstances = 0;
+            _lastLoggedGameId = 0;
         }
     }
 
@@ -104,6 +112,7 @@ internal sealed class PresencePacketHandler : ClientMsgHandler
                     continue;
 
                 SteamSessionEvent.OwnPersonaObserved observed;
+                bool shouldLogChange = false;
                 lock (_cacheLock)
                 {
                     if (hasPersonaField)
@@ -139,6 +148,27 @@ internal sealed class PresencePacketHandler : ClientMsgHandler
                         GamePlayedAppId: _lastGamePlayedAppId,
                         GameId: _lastGameId,
                         GameName: _lastGameName);
+
+                    if (!_hasLoggedPersonaChange
+                        || observed.PersonaKind != _lastLoggedPersonaKind
+                        || observed.OnlineSessionInstances != _lastLoggedOnlineInstances
+                        || observed.GameId != _lastLoggedGameId)
+                    {
+                        _hasLoggedPersonaChange = true;
+                        _lastLoggedPersonaKind = observed.PersonaKind;
+                        _lastLoggedOnlineInstances = observed.OnlineSessionInstances;
+                        _lastLoggedGameId = observed.GameId;
+                        shouldLogChange = true;
+                    }
+                }
+
+                if (shouldLogChange)
+                {
+                    _diagnostics?.Record(
+                        DiagnosticLevel.Info,
+                        "Steam",
+                        "STEAM_OWN_PERSONA_OBSERVED",
+                        $"Observed own persona={observed.PersonaKind} (raw={observed.RawPersonaState}, instances={observed.OnlineSessionInstances}, gameId=0x{observed.GameId:X16}, appId={observed.GamePlayedAppId}, hasName={!string.IsNullOrEmpty(observed.GameName)}).");
                 }
 
                 _emitEvent(observed);

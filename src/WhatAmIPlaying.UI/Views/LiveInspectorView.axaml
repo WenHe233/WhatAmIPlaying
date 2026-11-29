@@ -51,13 +51,29 @@
                       Header="{Binding Loc[Inspector.HoldingQuickSwitch]}"
                       CanClose="False" />
 
-            <!-- Invisible / Peer-Yield / Real-Steam-Game Explanations -->
+            <!-- Invisible / Passive-Offline / Peer-Yield / Real-Steam-Game Explanations -->
             <Border Classes="WaipGhostCard" IsVisible="{Binding ShowInvisibleExplanation}">
                 <StackPanel Spacing="4">
                     <TextBlock Text="{Binding Loc[Inspector.InvisibleExplainTitle]}"
                                FontWeight="SemiBold"
                                Foreground="{DynamicResource SemiPurple6}" />
                     <TextBlock Text="{Binding Loc[Inspector.InvisibleExplainBody]}" Classes="WaipCaption" />
+                </StackPanel>
+            </Border>
+
+            <Border Classes="WaipSubtleCard"
+                    Padding="12"
+                    BorderBrush="{DynamicResource SemiColorWarning}"
+                    IsVisible="{Binding ShowPassiveOfflineWarning}">
+                <StackPanel Spacing="10">
+                    <u:Banner Type="Warning"
+                              Header="{Binding Loc[Persona.PassiveOfflineBannerTitle]}"
+                              Content="{Binding Loc[Persona.PassiveOfflineBannerBody]}"
+                              CanClose="False" />
+                    <Button Classes="Primary"
+                            HorizontalAlignment="Left"
+                            Content="{Binding Loc[Persona.EnableAutoOnlineBtn]}"
+                            Command="{Binding EnableAutoOnlineCommand}" />
                 </StackPanel>
             </Border>
 

@@ -20,7 +20,7 @@ public sealed record ActiveCandidate(
 /// Pure serverless, zero-LAN 5-state Steam-native arbitration state machine.
 /// Incorporates every audit invariant:
 ///   - [P0-1] Latched PendingGraceEcho + PresenceRateLimiter.ResetLocalState() on all passive/external/disconnect exits.
-///   - [P0-3] PersonaOnlineMode.PassiveOnly default + Unknown-gate + Invisible(7) hard safety + 30s PersonaRevert on ALL ActiveOwner exits.
+///   - [P0-3] Per-session PersonaOnlineMode.AutoOnlineWhenReporting default + Unknown-gate + Invisible(7) hard safety + 30s PersonaRevert on ALL ActiveOwner exits.
 ///   - [P1-1] Fallback Mode ExternalShortcut guard via ModIdCodec.Classify(..., modIdEchoVerified).
 ///   - [P1-2] 3-latch YieldedRealGame + _bootstrapElapsed AutoOnline recovery + unclean self-ghost recovery regardless of OnlineSessionInstances.
 /// </summary>
@@ -59,7 +59,7 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
     private uint? _blockingRealSteamAppId;
 
     // Persona & AutoOnline state
-    private PersonaOnlineMode _personaOnlineMode = PersonaOnlineMode.PassiveOnly;
+    private PersonaOnlineMode _personaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting;
     private ObservedPersonaKind _observedPersona = ObservedPersonaKind.Unknown;
     private uint _onlineSessionInstances;
     private bool _weRaisedAutoOnline;
@@ -117,7 +117,7 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
         TimeProvider time,
         PlatformKind platform,
         ushort deviceTag,
-        PersonaOnlineMode personaOnlineMode = PersonaOnlineMode.PassiveOnly,
+        PersonaOnlineMode personaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting,
         DiagnosticRingBuffer? diagnostics = null,
         Func<int>? jitterMsProvider = null)
     {
@@ -151,9 +151,71 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
     public bool WeRaisedAutoOnline => _weRaisedAutoOnline;
     public ActiveCandidate? CurrentCandidate => _currentCandidate;
 
-    public void SetPersonaOnlineMode(PersonaOnlineMode mode)
+    public async Task SetPersonaOnlineModeAsync(PersonaOnlineMode mode, CancellationToken ct = default)
     {
-        _personaOnlineMode = mode;
+        List<OutboxAction> actions = [];
+        await _fsmLock.WaitAsync(ct);
+        try
+        {
+            _personaOnlineMode = mode;
+
+            if (_isConnected)
+            {
+                if (_state == ArbitrationStateKind.ActiveOwner)
+                {
+                    if (mode == PersonaOnlineMode.AutoOnlineWhenReporting)
+                    {
+                        if (!_weRaisedAutoOnline
+                            && _observedPersona != ObservedPersonaKind.Unknown
+                            && _observedPersona != ObservedPersonaKind.Invisible)
+                        {
+                            CancelTimer(ref _personaRevertTimer);
+                            _weRaisedAutoOnline = true;
+                            actions.Add(OutboxAction.SetPersona(online: true));
+
+                            if (_currentCandidate is { } active)
+                            {
+                                CancelTimer(ref _graceExpiryTimer);
+                                _pendingGraceEcho = null;
+                                _hasDispatchedCurrentReport = false;
+                                _sawOwnEchoForCurrentSend = false;
+                                _rateLimiter.ResetLocalState();
+                                EnqueueActiveReportLocked(active.DisplayText, actions);
+                            }
+                        }
+                    }
+                    else if (mode == PersonaOnlineMode.PassiveOnly && _weRaisedAutoOnline)
+                    {
+                        CancelTimer(ref _personaRevertTimer);
+                        _weRaisedAutoOnline = false;
+                        actions.Add(OutboxAction.SetPersona(online: false));
+                    }
+                }
+                else if (_state == ArbitrationStateKind.Idle && _bootstrapElapsed)
+                {
+                    if (mode == PersonaOnlineMode.PassiveOnly && _weRaisedAutoOnline)
+                    {
+                        CancelTimer(ref _personaRevertTimer);
+                        _weRaisedAutoOnline = false;
+                        actions.Add(OutboxAction.SetPersona(online: false));
+                    }
+
+                    TryPromoteIdleToActiveOwnerLocked(actions);
+                }
+                else if (mode == PersonaOnlineMode.PassiveOnly && _weRaisedAutoOnline)
+                {
+                    CancelTimer(ref _personaRevertTimer);
+                    _weRaisedAutoOnline = false;
+                    actions.Add(OutboxAction.SetPersona(online: false));
+                }
+            }
+        }
+        finally
+        {
+            _fsmLock.Release();
+        }
+
+        await ExecuteOutboxAsync(actions, ct);
         StateChanged?.Invoke();
     }
 
@@ -866,10 +928,14 @@ public sealed class ArbitrationStateMachine : IAsyncDisposable
         _hasDispatchedCurrentReport = false;
         _sawOwnEchoForCurrentSend = false;
 
-        // [P0-3] EPersonaState visibility policy
+        // [P0-3] Per-session EPersonaState visibility policy:
+        // Every separate SteamKit2 CM session starts Offline even when Desktop Steam is Online;
+        // raise THIS session Online (persona_set_by_user=false) unless Unknown or Invisible(7).
         if (_personaOnlineMode == PersonaOnlineMode.AutoOnlineWhenReporting)
         {
-            if (_observedPersona == ObservedPersonaKind.Offline && _onlineSessionInstances == 0)
+            if (!_weRaisedAutoOnline
+                && _observedPersona != ObservedPersonaKind.Unknown
+                && _observedPersona != ObservedPersonaKind.Invisible)
             {
                 _weRaisedAutoOnline = true;
                 actions.Add(OutboxAction.SetPersona(online: true));

@@ -2,6 +2,7 @@ namespace WhatAmIPlaying.Tests.UI;
 
 using System.Runtime.CompilerServices;
 using Avalonia.Media;
+using Ursa.Controls;
 using WhatAmIPlaying.Core.Arbitration;
 using WhatAmIPlaying.Core.Domain;
 using WhatAmIPlaying.Core.Ipc;
@@ -196,6 +197,80 @@ public sealed class OnboardingQrAndViewGuardTests
         }
     }
 
+    [Fact]
+    public async Task PassiveOfflineWarning_DashboardAndLiveInspector_ShowsWarningAndEnablesAutoOnlineInOneClick()
+    {
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, AppConfig.CreateDefault().PersonaOnlineMode);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, MatchExplanation.Initial.ConfiguredPersonaMode);
+
+        var controller = new StubAppController(
+            initialConfig: AppConfig.CreateDefault() with { PersonaOnlineMode = PersonaOnlineMode.PassiveOnly });
+        var toast = new UiToastService();
+        var host = new StubWindowsHost();
+
+        var dashboardVm = new DashboardViewModel(controller, host, toast, _ => { }, () => { });
+        var inspectorVm = new LiveInspectorViewModel(controller, toast, (_, _) => Task.CompletedTask);
+        var settingsVm = new SettingsDiagnosticsViewModel(controller, host, toast, () => { });
+
+        // Settings default must be AutoOnlineWhenReporting and toggle cleanly
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, settingsVm.PersonaOnlineMode);
+        Assert.True(settingsVm.IsAutoOnlineMode);
+        Assert.False(settingsVm.IsPassiveOnlyMode);
+        settingsVm.SelectPassiveOnlyModeCommand.Execute(null);
+        Assert.Equal(PersonaOnlineMode.PassiveOnly, settingsVm.PersonaOnlineMode);
+        Assert.True(settingsVm.IsPassiveOnlyMode);
+        settingsVm.SelectAutoOnlineModeCommand.Execute(null);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, settingsVm.PersonaOnlineMode);
+        Assert.True(settingsVm.IsAutoOnlineMode);
+
+        // Simulate live snapshot matching user's preview screenshot: Connected + ActiveOwner + Offline / PassiveOnly
+        var passiveOfflineMatch = MatchExplanation.Initial with
+        {
+            ForegroundPlatformId = "antigravity.exe",
+            ForegroundDisplayLabel = "Antigravity",
+            Verdict = RuleVerdictKind.MatchedRule,
+            MatchedRuleId = "custom-antigravity",
+            ProposedDisplayText = "Antigravity",
+            ProposedTier = PriorityTier.WhitelistedApp,
+            ArbitrationState = ArbitrationStateKind.ActiveOwner,
+            ObservedPersona = ObservedPersonaKind.Offline,
+            ConfiguredPersonaMode = PersonaOnlineMode.PassiveOnly,
+            IsSteamConnected = true,
+            ModIdEchoVerified = false
+        };
+        var snapshot = new DashboardSnapshot(
+            PresenceVisualState.Playing,
+            SignedInAccount: new AccountProfile("steam:1", "user", 76561198000000001UL, "Player", DateTimeOffset.UtcNow.AddDays(90)),
+            ActiveBroadcastText: "Antigravity",
+            ActiveBroadcastTier: PriorityTier.WhitelistedApp,
+            PrivacyPause: PrivacyPauseState.Inactive,
+            LiveMatch: passiveOfflineMatch,
+            IsDaemonRunning: true,
+            AppVersion: "0.1.0");
+
+        dashboardVm.ApplySnapshot(snapshot);
+        inspectorVm.ApplySnapshot(snapshot);
+
+        Assert.True(dashboardVm.ShowPassiveOfflineWarning);
+        Assert.True(inspectorVm.ShowPassiveOfflineWarning);
+        Assert.Equal(TimelineItemType.Warning, inspectorVm.Stage5Type);
+        Assert.Contains("(Session Offline · PassiveOnly)", inspectorVm.Stage5Detail, StringComparison.Ordinal);
+
+        // Clicking 1-click enable from Dashboard saves AutoOnlineWhenReporting and hides banner
+        await dashboardVm.EnableAutoOnlineCommand.ExecuteAsync(null);
+        Assert.False(dashboardVm.ShowPassiveOfflineWarning);
+        Assert.NotNull(controller.LastSavedAppConfig);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, controller.LastSavedAppConfig!.PersonaOnlineMode);
+
+        // Re-seed PassiveOnly config and test 1-click enable from LiveInspector
+        controller.SetCurrentAppConfig(AppConfig.CreateDefault() with { PersonaOnlineMode = PersonaOnlineMode.PassiveOnly });
+        await inspectorVm.EnableAutoOnlineCommand.ExecuteAsync(null);
+        Assert.False(inspectorVm.ShowPassiveOfflineWarning);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, controller.LastSavedAppConfig!.PersonaOnlineMode);
+        Assert.Equal(TimelineItemType.Success, inspectorVm.Stage5Type);
+        Assert.DoesNotContain("(Session Offline · PassiveOnly)", inspectorVm.Stage5Detail, StringComparison.Ordinal);
+    }
+
     private static string? FindRepoRoot()
     {
         DirectoryInfo? dir = new(AppContext.BaseDirectory);
@@ -231,11 +306,18 @@ public sealed class OnboardingQrAndViewGuardTests
     {
         private readonly Queue<UiAuthProgress[]> _qrSequences = new();
         private readonly Func<CancellationToken, Task<IAsyncEnumerable<UiAuthProgress>>>? _customQrStream;
+        private AppConfig _currentAppConfig;
 
-        public StubAppController(Func<CancellationToken, Task<IAsyncEnumerable<UiAuthProgress>>>? customQrStream = null)
+        public StubAppController(
+            Func<CancellationToken, Task<IAsyncEnumerable<UiAuthProgress>>>? customQrStream = null,
+            AppConfig? initialConfig = null)
         {
             _customQrStream = customQrStream;
+            _currentAppConfig = initialConfig ?? AppConfig.CreateDefault();
         }
+
+        public AppConfig? LastSavedAppConfig { get; private set; }
+        public void SetCurrentAppConfig(AppConfig cfg) => _currentAppConfig = cfg;
 
         public void EnqueueQrSequence(params UiAuthProgress[] items) => _qrSequences.Enqueue(items);
 
@@ -256,9 +338,14 @@ public sealed class OnboardingQrAndViewGuardTests
         }
 
         public Task<AppConfig> GetAppConfigAsync(CancellationToken ct)
-            => Task.FromResult(AppConfig.CreateDefault());
+            => Task.FromResult(_currentAppConfig);
 
-        public Task SaveAppConfigAsync(AppConfig config, CancellationToken ct) => Task.CompletedTask;
+        public Task SaveAppConfigAsync(AppConfig config, CancellationToken ct)
+        {
+            _currentAppConfig = config;
+            LastSavedAppConfig = config;
+            return Task.CompletedTask;
+        }
 
         public Task<LocalDeviceConfig> GetLocalDeviceConfigAsync(CancellationToken ct)
             => Task.FromResult(LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Windows)));

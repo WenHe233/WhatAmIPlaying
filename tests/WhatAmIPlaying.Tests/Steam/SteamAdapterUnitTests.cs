@@ -313,7 +313,14 @@ public sealed class SteamAdapterUnitTests
         int countBefore = events.Count;
         handler.HandleMsg(new PacketClientMsgProtobuf(EMsg.ClientPersonaState, malformedProto));
         Assert.Equal(countBefore, events.Count);
-        Assert.Contains(diag.Snapshot(), d => d.EventCode == "PERSONA_PACKET_DECODE_FAILED");
+        var diagSnapshot = diag.Snapshot();
+        Assert.Contains(diagSnapshot, d => d.EventCode == "PERSONA_PACKET_DECODE_FAILED");
+        Assert.Contains(diagSnapshot, d => d.EventCode == "STEAM_OWN_PERSONA_OBSERVED");
+        // Strictly verify sanitized diagnostics NEVER contain raw game names!
+        Assert.DoesNotContain(diagSnapshot, d =>
+            d.SanitizedMessage.Contains("Honkai: Star Rail", StringComparison.Ordinal)
+            || d.SanitizedMessage.Contains("Arknights", StringComparison.Ordinal)
+            || d.SanitizedMessage.Contains("Counter-Strike 2", StringComparison.Ordinal));
     }
 
     [Theory]

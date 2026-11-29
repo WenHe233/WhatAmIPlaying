@@ -116,7 +116,7 @@ flowchart TD
 
 ## 隐私与反作弊安全声明
 
-- **默认严格保护 Steam 隐身状态**：默认采用 `PassiveOnly` 模式，绝不主动发送 `CMsgClientChangeStatus` 篡改你的在线/隐身状态；即使用户手动开启「上报时自动上线」，亦对 `Unknown` 与 `Invisible (7)` 设置硬门禁，并在离开上报状态 30 秒后自动回退离线。
+- **默认按会话自动激活且严格保护 Steam 隐身状态**：默认采用 `AutoOnlineWhenReporting` 策略，仅在进入 `ActiveOwner` 广播时为本独立 CM 会话发送 `persona_set_by_user=false` 的上线报文（支持桌面端 Steam 已在线与已关闭两种场景），对 `Unknown` 与 `Invisible (7)` 设置不可绕过的硬门禁，并在离开上报状态 30 秒后自动将本会话回退离线、不干扰桌面端；亦可在设置中手动切换为纯静默 `PassiveOnly` 模式。
 - **不可覆写的敏感应用硬屏蔽名单（`HardSensitiveDenylist`）**：内置全小写强校验屏蔽列表，自动拦截主流银行/支付（含支付宝、微信支付页、各大银行、Google Wallet、Samsung Pay）、密码管理器、2FA 令牌、系统凭据页、拨号/短信以及多语种浏览器无痕模式与网银窗口标题；前台弹出密码管理器不会误断后台正在运行的游戏。
 - **反作弊红线与最小权限**：
   - Windows 全程非管理员运行（`asInvoker`），严禁调用 `Process.MainModule`、`WINEVENT_INCONTEXT`、WMI `Win32_ProcessStartTrace` 或任何 `PROCESS_VM_READ`/`SYNCHRONIZE` 句柄操作；对内置 `AntiCheatSkipList` 列表进程永不调用 `OpenProcess`；二进制链接 `/DEPENDENTLOADFLAG:0x800` 防 DLL 侧加载；Layer 3 手柄底层 `RIDEV_INPUTSINK` **默认关闭**（绝不挂钩键盘/鼠标）。

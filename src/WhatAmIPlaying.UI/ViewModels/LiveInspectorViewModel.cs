@@ -61,6 +61,7 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
     [ObservableProperty] private bool _isHoldingQuickSwitch;
 
     [ObservableProperty] private bool _showInvisibleExplanation;
+    [ObservableProperty] private bool _showPassiveOfflineWarning;
     [ObservableProperty] private bool _showPeerYieldExplanation;
     [ObservableProperty] private string _peerYieldExplanationText = string.Empty;
     [ObservableProperty] private bool _showRealGameExplanation;
@@ -110,6 +111,29 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
             return;
 
         await _openQuickAddEditor(QuickAddPlatformId, QuickAddDisplayLabel);
+    }
+
+    [RelayCommand]
+    private async Task EnableAutoOnlineAsync()
+    {
+        try
+        {
+            AppConfig current = await _controller.GetAppConfigAsync(CancellationToken.None);
+            AppConfig updated = (current with
+            {
+                PersonaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting,
+                LastModifiedUtc = DateTimeOffset.UtcNow
+            }).WithClampedTimings();
+
+            await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
+            _match = _match with { ConfiguredPersonaMode = PersonaOnlineMode.AutoOnlineWhenReporting };
+            RecomputeProjections();
+            _toastService.ShowSuccess(Loc["Persona.AutoOnlineEnabledToast"]);
+        }
+        catch (Exception ex)
+        {
+            _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
     }
 
     private void RecomputeProjections()
@@ -194,8 +218,16 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
         }
 
         // Stage 5: Arbitration & Steam Echo
+        bool isPassiveSessionOffline = m.IsSteamConnected
+            && m.ConfiguredPersonaMode == PersonaOnlineMode.PassiveOnly
+            && m.ObservedPersona == ObservedPersonaKind.Offline;
+        bool isActivePassiveOffline = m.ArbitrationState == ArbitrationStateKind.ActiveOwner
+            && m.ConfiguredPersonaMode == PersonaOnlineMode.PassiveOnly
+            && m.ObservedPersona == ObservedPersonaKind.Offline;
+
         Stage5Type = m.ArbitrationState switch
         {
+            ArbitrationStateKind.ActiveOwner when isActivePassiveOffline => TimelineItemType.Warning,
             ArbitrationStateKind.ActiveOwner => TimelineItemType.Success,
             ArbitrationStateKind.YieldedRealGame or ArbitrationStateKind.YieldedToPeer => TimelineItemType.Warning,
             ArbitrationStateKind.Disconnected => TimelineItemType.Error,
@@ -206,7 +238,10 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
             : m.ModIdEchoVerified
                 ? "Verified ModID (0x5741)"
                 : "Unverified";
-        Stage5Detail = $"{m.ArbitrationState} | Steam: {(m.IsSteamConnected ? "Connected" : "Offline")} | {echoMode}";
+        string stage5Base = $"{m.ArbitrationState} | Steam: {(m.IsSteamConnected ? "Connected" : "Offline")} | {echoMode}";
+        Stage5Detail = isActivePassiveOffline
+            ? $"{stage5Base} (Session Offline · PassiveOnly)"
+            : stage5Base;
 
         // Quick-add banner
         QuickAddPlatformId = m.QuickAddPlatformId;
@@ -215,6 +250,7 @@ public sealed partial class LiveInspectorViewModel : ObservableObject
 
         // Explanations
         ShowInvisibleExplanation = m.ObservedPersona == ObservedPersonaKind.Invisible;
+        ShowPassiveOfflineWarning = isPassiveSessionOffline;
         ShowPeerYieldExplanation = m.ArbitrationState == ArbitrationStateKind.YieldedToPeer;
         string peerDesc = m.YieldedToExternalShortcut
             ? "Manual Steam Shortcut"

@@ -57,7 +57,7 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     [ObservableProperty] private string _broadcastLanguage = "zh-CN";
     [ObservableProperty] private string _selectedTheme = "Default";
 
-    [ObservableProperty] private PersonaOnlineMode _personaOnlineMode = PersonaOnlineMode.PassiveOnly;
+    [ObservableProperty] private PersonaOnlineMode _personaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting;
     [ObservableProperty] private int _entryDebounceSeconds = 12;
     [ObservableProperty] private int _exitGraceSeconds = 4;
     [ObservableProperty] private int _windowsAfkMinutes = 5;
@@ -84,6 +84,21 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     // Account summary
     [ObservableProperty] private string _signedInAccountSummary = "-";
     [ObservableProperty] private string _appVersion = "0.1.0";
+
+    public bool IsAutoOnlineMode => PersonaOnlineMode == PersonaOnlineMode.AutoOnlineWhenReporting;
+    public bool IsPassiveOnlyMode => PersonaOnlineMode == PersonaOnlineMode.PassiveOnly;
+
+    partial void OnPersonaOnlineModeChanged(PersonaOnlineMode value)
+    {
+        OnPropertyChanged(nameof(IsAutoOnlineMode));
+        OnPropertyChanged(nameof(IsPassiveOnlyMode));
+    }
+
+    [RelayCommand]
+    private void SelectAutoOnlineMode() => PersonaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting;
+
+    [RelayCommand]
+    private void SelectPassiveOnlyMode() => PersonaOnlineMode = PersonaOnlineMode.PassiveOnly;
 
     partial void OnSelectedThemeChanged(string value)
     {

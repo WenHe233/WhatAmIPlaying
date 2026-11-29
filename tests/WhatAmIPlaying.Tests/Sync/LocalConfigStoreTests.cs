@@ -38,9 +38,11 @@ public sealed class LocalConfigStoreTests : IDisposable
         CancellationToken ct = TestContext.Current.CancellationToken;
         var store = new LocalConfigStore(_tempDir, PlatformKind.Windows, _time);
 
-        // Missing file returns default config with current schemaVersion = 1.
+        // Missing file returns default config with current schemaVersion = 1 and AutoOnlineWhenReporting default.
         AppConfig initial = await store.LoadAppConfigAsync(ct);
         Assert.Equal(AppConfig.CurrentSchemaVersion, initial.SchemaVersion);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, AppConfig.CreateDefault().PersonaOnlineMode);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, initial.PersonaOnlineMode);
         Assert.Equal(_time.GetUtcNow(), initial.LastModifiedUtc);
         Assert.False(File.Exists(store.AppConfigPath));
 

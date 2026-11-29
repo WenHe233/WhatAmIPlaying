@@ -856,6 +856,189 @@ public sealed class DualDeviceArbitrationTests
         Assert.Empty(portB.SentPersonaChanges);
     }
 
+    [Fact]
+    public async Task S12b_AutoOnline_PerSessionLifecycle_WorksWithDesktopSteamOpen_ProtectsInvisible_AndRevertsAfter30s()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider(BaseUtc);
+        await using var cm = new VirtualSteamCm(time) { EchoMode = EchoDeliveryMode.Manual };
+
+        // Case 1: Desktop Steam ALREADY open (ObservedPersona=Online, OnlineSessionInstances=1)
+        // Our separate CM session still starts Offline and MUST raise Online(1) on ActiveOwner entry!
+        await using var portOnline = cm.CreatePort("win-desktop-open");
+        var (fsmOnline, limOnline) = await CreateConnectedReadyFsmAsync(
+            portOnline, time, PlatformKind.Windows, 0x1A7, ct,
+            personaMode: PersonaOnlineMode.AutoOnlineWhenReporting,
+            deliverInitialOnlinePersona: true,
+            initialPersona: ObservedPersonaKind.Online,
+            initialInstances: 1);
+        await using var _1 = fsmOnline;
+        await using var _2 = limOnline;
+
+        await fsmOnline.OnCandidateChangedAsync(new ActiveCandidate(PriorityTier.WhitelistedApp, "Antigravity", true, 1), ct);
+        Assert.Equal(ArbitrationStateKind.ActiveOwner, fsmOnline.State);
+        Assert.True(fsmOnline.WeRaisedAutoOnline);
+        Assert.Single(portOnline.SentPersonaChanges);
+        Assert.True(portOnline.SentPersonaChanges[0].Online);
+        Assert.Single(portOnline.SentReports);
+        Assert.Equal("Antigravity", portOnline.SentReports[0].ExtraInfo);
+
+        // Leave ActiveOwner -> reverts THIS session to Offline 30s later
+        await fsmOnline.OnCandidateClearedAsync(isEmergency: false, ct);
+        Assert.Equal(ArbitrationStateKind.Idle, fsmOnline.State);
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromSeconds(29), ct);
+        Assert.Single(portOnline.SentPersonaChanges);
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromSeconds(2), ct);
+        await TestPump.WaitUntilAsync(() => portOnline.SentPersonaChanges.Count == 2, ct);
+        Assert.False(portOnline.SentPersonaChanges[1].Online);
+        Assert.False(fsmOnline.WeRaisedAutoOnline);
+
+        // Case 2: ObservedPersona=Offline with OnlineSessionInstances=1 -> STILL raises Online(1) & reverts after 30s
+        await using var portOfflineWithInst = cm.CreatePort("win-offline-inst1");
+        var (fsmOfflineInst, limOfflineInst) = await CreateConnectedReadyFsmAsync(
+            portOfflineWithInst, time, PlatformKind.Windows, 0x1A8, ct,
+            personaMode: PersonaOnlineMode.AutoOnlineWhenReporting,
+            deliverInitialOnlinePersona: true,
+            initialPersona: ObservedPersonaKind.Offline,
+            initialInstances: 1);
+        await using var _3 = fsmOfflineInst;
+        await using var _4 = limOfflineInst;
+
+        await fsmOfflineInst.OnCandidateChangedAsync(new ActiveCandidate(PriorityTier.WhitelistedApp, "Antigravity", true, 1), ct);
+        Assert.Equal(ArbitrationStateKind.ActiveOwner, fsmOfflineInst.State);
+        Assert.True(fsmOfflineInst.WeRaisedAutoOnline);
+        Assert.Single(portOfflineWithInst.SentPersonaChanges);
+        Assert.True(portOfflineWithInst.SentPersonaChanges[0].Online);
+
+        // If user switches to Invisible(7) while we raised AutoOnline -> immediate revert to Offline!
+        await fsmOfflineInst.OnOwnPersonaObservedAsync(
+            MakePersona(fsmOfflineInst.ConstantGameId, "Antigravity", 0, ObservedPersonaKind.Invisible, instances: 1), ct);
+        Assert.False(fsmOfflineInst.WeRaisedAutoOnline);
+        Assert.Equal(2, portOfflineWithInst.SentPersonaChanges.Count);
+        Assert.False(portOfflineWithInst.SentPersonaChanges[1].Online);
+
+        // Case 3: Initial Invisible(7) with OnlineSessionInstances=1 -> NEVER calls SetPersonaStateAsync(true)!
+        await using var portInv = cm.CreatePort("win-invisible");
+        var (fsmInv, limInv) = await CreateConnectedReadyFsmAsync(
+            portInv, time, PlatformKind.Windows, 0x1A9, ct,
+            personaMode: PersonaOnlineMode.AutoOnlineWhenReporting,
+            deliverInitialOnlinePersona: true,
+            initialPersona: ObservedPersonaKind.Invisible,
+            initialInstances: 1);
+        await using var _5 = fsmInv;
+        await using var _6 = limInv;
+
+        await fsmInv.OnCandidateChangedAsync(new ActiveCandidate(PriorityTier.NonSteamGame, "Genshin Impact", true, 1), ct);
+        Assert.Equal(ArbitrationStateKind.ActiveOwner, fsmInv.State);
+        Assert.False(fsmInv.WeRaisedAutoOnline);
+        Assert.Empty(portInv.SentPersonaChanges);
+    }
+
+    [Fact]
+    public async Task S12c_SetPersonaOnlineModeAsync_LiveTogglePassiveToAutoOnlineAndBack_ImmediatelyActivatesAndReDispatches()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider(BaseUtc);
+        await using var cm = new VirtualSteamCm(time) { EchoMode = EchoDeliveryMode.Manual };
+        await using var port = cm.CreatePort("win-live-toggle");
+
+        // Start in PassiveOnly with Offline session (reproducing user's saved preview config)
+        var (fsm, limiter) = await CreateConnectedReadyFsmAsync(
+            port, time, PlatformKind.Windows, 0x1AA, ct,
+            personaMode: PersonaOnlineMode.PassiveOnly,
+            deliverInitialOnlinePersona: true,
+            initialPersona: ObservedPersonaKind.Offline,
+            initialInstances: 0);
+        await using var _1 = fsm;
+        await using var _2 = limiter;
+
+        await fsm.OnCandidateChangedAsync(new ActiveCandidate(PriorityTier.WhitelistedApp, "Antigravity", true, 1), ct);
+        Assert.Equal(ArbitrationStateKind.ActiveOwner, fsm.State);
+        Assert.False(fsm.WeRaisedAutoOnline);
+        Assert.Empty(port.SentPersonaChanges);
+        Assert.Single(port.SentReports);
+
+        // Wait past 2.5s grace while Steam suppressed the Offline report
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromSeconds(5), ct);
+
+        // Live toggle PassiveOnly -> AutoOnlineWhenReporting while ALREADY ActiveOwner!
+        await fsm.SetPersonaOnlineModeAsync(PersonaOnlineMode.AutoOnlineWhenReporting, ct);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, fsm.PersonaOnlineMode);
+        Assert.True(fsm.WeRaisedAutoOnline);
+        Assert.Single(port.SentPersonaChanges);
+        Assert.True(port.SentPersonaChanges[0].Online);
+        // Must bypass dedup cache and immediately re-dispatch "Antigravity" AFTER coming Online!
+        Assert.Equal(2, port.SentReports.Count);
+        Assert.Equal("Antigravity", port.SentReports[1].ExtraInfo);
+        Assert.Equal(fsm.ConstantGameId, port.SentReports[1].GameId);
+
+        // Steam echoes back our ModID cleanly -> Verified!
+        await fsm.OnOwnPersonaObservedAsync(
+            MakePersona(fsm.ConstantGameId, "Antigravity", 0, ObservedPersonaKind.Online, instances: 1), ct);
+        Assert.True(fsm.ModIdEchoVerified);
+        Assert.Equal(ArbitrationStateKind.ActiveOwner, fsm.State);
+
+        // Live toggle AutoOnlineWhenReporting -> PassiveOnly while WeRaisedAutoOnline == true -> immediately reverts Offline!
+        await fsm.SetPersonaOnlineModeAsync(PersonaOnlineMode.PassiveOnly, ct);
+        Assert.Equal(PersonaOnlineMode.PassiveOnly, fsm.PersonaOnlineMode);
+        Assert.False(fsm.WeRaisedAutoOnline);
+        Assert.Equal(2, port.SentPersonaChanges.Count);
+        Assert.False(port.SentPersonaChanges[1].Online);
+    }
+
+    [Fact]
+    public async Task S12d_Supervisor_ApplyAppConfigAsync_LiveToggleFromPassiveToAutoOnline_DispatchesImmediately()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider(BaseUtc);
+        await using var cm = new VirtualSteamCm(time)
+        {
+            EchoMode = EchoDeliveryMode.Manual,
+            HubPersonaKind = ObservedPersonaKind.Offline,
+            HubOnlineSessionInstances = 0
+        };
+        await using var port = cm.CreatePort("win-sup-toggle", TimeSpan.FromMilliseconds(20));
+
+        var act = new TestActivityMonitor();
+        var med = new TestMediaMonitor();
+        var idle = new TestIdleMonitor();
+        var localSteam = new TestLocalSteamDetector();
+        var net = new TestNetworkMonitor();
+        var creds = new InMemoryCredentialStore();
+        await creds.WriteSteamCredentialsAsync(TestHelpers.CreateCredentials(), ct);
+        var store = new InMemoryConfigStore(PlatformKind.Windows, time, fixedDeviceTag: 0x1AB);
+        AppConfig passiveCfg = AppConfig.CreateDefault("zh-CN", nowUtc: BaseUtc) with
+        {
+            PersonaOnlineMode = PersonaOnlineMode.PassiveOnly,
+            EntryDebounceSeconds = 5
+        };
+        await store.SaveAppConfigAsync(passiveCfg, ct);
+
+        await using var sup = new SteamSessionSupervisor(
+            PlatformKind.Windows, port, act, med, idle, localSteam, net, creds, store, time,
+            new DiagnosticRingBuffer(time), jitterFactorProvider: () => 0.0, fsmJitterMsProvider: () => 0);
+
+        await sup.StartAsync(ct);
+        await TestPump.WaitConnectedAndFinishBootstrapAsync(time, ct, sup);
+
+        var genshin = new ObservedApp("genshinimpact.exe", "Genshin Impact", "Genshin Impact", null, null, true, false, true, true, 100);
+        act.Push(new ActivitySnapshot(time.GetUtcNow(), time.GetTimestamp(), PlatformKind.Windows, genshin, [genshin], TransientInterruptionKind.None));
+        await TestPump.WaitUntilAsync(() => sup.GetDashboardSnapshot().LiveMatch.IsDebouncing, ct);
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromSeconds(6), ct);
+        await TestPump.WaitUntilAsync(() => sup.StateMachine.State == ArbitrationStateKind.ActiveOwner, ct);
+
+        Assert.Empty(port.SentPersonaChanges);
+        Assert.Single(port.SentReports);
+
+        // User clicks 1-click banner -> saves AutoOnlineWhenReporting via ApplyAppConfigAsync
+        await sup.ApplyAppConfigAsync(passiveCfg with { PersonaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting }, ct);
+
+        Assert.Single(port.SentPersonaChanges);
+        Assert.True(port.SentPersonaChanges[0].Online);
+        Assert.Equal(2, port.SentReports.Count);
+        Assert.Equal(PersonaOnlineMode.AutoOnlineWhenReporting, sup.GetDashboardSnapshot().LiveMatch.ConfiguredPersonaMode);
+    }
+
     // =========================================================================
     // S13: Portable Clone & Cold-Start Self-Tag Collision (P1-1)
     // =========================================================================

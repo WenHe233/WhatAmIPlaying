@@ -60,6 +60,9 @@ public sealed partial class DashboardViewModel : ObservableObject
     private bool _isInvisiblePersona;
 
     [ObservableProperty]
+    private bool _showPassiveOfflineWarning;
+
+    [ObservableProperty]
     private bool _isReconnecting;
 
     [ObservableProperty]
@@ -100,6 +103,9 @@ public sealed partial class DashboardViewModel : ObservableObject
         SignedInPersonaName = snapshot.SignedInAccount?.DisplayPersonaName ?? snapshot.SignedInAccount?.AccountName;
         IsPrivacyPaused = snapshot.PrivacyPause.IsPaused || snapshot.VisualState == PresenceVisualState.PrivacyPaused;
         IsInvisiblePersona = snapshot.LiveMatch.ObservedPersona == ObservedPersonaKind.Invisible;
+        ShowPassiveOfflineWarning = snapshot.LiveMatch.IsSteamConnected
+            && snapshot.LiveMatch.ConfiguredPersonaMode == PersonaOnlineMode.PassiveOnly
+            && snapshot.LiveMatch.ObservedPersona == ObservedPersonaKind.Offline;
         IsReconnecting = snapshot.VisualState == PresenceVisualState.Reconnecting;
         ReconnectAttempts = snapshot.LiveMatch.ConsecutiveReconnectAttempts;
         IsAuthExpired = snapshot.VisualState == PresenceVisualState.AuthExpired;
@@ -172,6 +178,28 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     [RelayCommand]
     private void OpenSignIn() => _openAuthOnboarding();
+
+    [RelayCommand]
+    private async Task EnableAutoOnlineAsync()
+    {
+        try
+        {
+            AppConfig current = await _controller.GetAppConfigAsync(CancellationToken.None);
+            AppConfig updated = (current with
+            {
+                PersonaOnlineMode = PersonaOnlineMode.AutoOnlineWhenReporting,
+                LastModifiedUtc = DateTimeOffset.UtcNow
+            }).WithClampedTimings();
+
+            await _controller.SaveAppConfigAsync(updated, CancellationToken.None);
+            ShowPassiveOfflineWarning = false;
+            _toastService.ShowSuccess(Loc["Persona.AutoOnlineEnabledToast"]);
+        }
+        catch (Exception ex)
+        {
+            _toastService.ShowError(Loc.Format("Common.OperationFailed", ex.Message));
+        }
+    }
 
     private async Task SetPauseCoreAsync(TimeSpan? duration, bool pause)
     {

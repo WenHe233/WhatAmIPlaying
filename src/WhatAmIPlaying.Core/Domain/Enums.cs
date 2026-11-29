@@ -44,10 +44,10 @@ public enum TrackingMode : byte
 
 public enum PersonaOnlineMode : byte
 {
-    /// <summary>Default (A4): Never calls CMsgClientChangeStatus. Strictest Invisible(7) safety.</summary>
+    /// <summary>Opt-in silent mode: Never calls CMsgClientChangeStatus. Steam CM suppresses custom non-Steam status while the reporting session remains Offline.</summary>
     PassiveOnly = 0,
 
-    /// <summary>Opt-in: Raises Online(1) with persona_set_by_user=false only when confirmed Offline(0) &amp; 0 sessions; reverts 30s after leaving ActiveOwner.</summary>
+    /// <summary>Default: Raises THIS CM session Online(1) with persona_set_by_user=false while ActiveOwner (except when Unknown or Invisible(7)); reverts THIS session to Offline 30s after leaving ActiveOwner without disturbing Desktop Steam.</summary>
     AutoOnlineWhenReporting = 1
 }
 

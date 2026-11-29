@@ -57,6 +57,23 @@
                       Content="{Binding TuesdayBannerBody}"
                       CanClose="False" />
 
+            <!-- PassiveOnly + Session Offline Warning Banner -->
+            <Border Classes="WaipSubtleCard"
+                    Padding="12"
+                    BorderBrush="{DynamicResource SemiColorWarning}"
+                    IsVisible="{Binding ShowPassiveOfflineWarning}">
+                <StackPanel Spacing="10">
+                    <u:Banner Type="Warning"
+                              Header="{Binding Loc[Persona.PassiveOfflineBannerTitle]}"
+                              Content="{Binding Loc[Persona.PassiveOfflineBannerBody]}"
+                              CanClose="False" />
+                    <Button Classes="Primary"
+                            HorizontalAlignment="Left"
+                            Content="{Binding Loc[Persona.EnableAutoOnlineBtn]}"
+                            Command="{Binding EnableAutoOnlineCommand}" />
+                </StackPanel>
+            </Border>
+
             <!-- Non-Blocking Android OEM Health Banner -->
             <Border Classes="WaipCard" IsVisible="{Binding ShowAndroidOemHealthBanner}">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">

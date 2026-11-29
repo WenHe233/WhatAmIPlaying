@@ -22,6 +22,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
     private static readonly TimeSpan QrRotationHintInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CredentialAuthTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FallbackRefreshTokenLifetime = TimeSpan.FromDays(180);
+    internal static readonly TimeSpan PersonaOnlineSettleDelay = TimeSpan.FromMilliseconds(500);
 
     static SteamKit2Adapter()
     {
@@ -465,15 +466,40 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         }
     }
 
-    public Task SetGamesPlayedAsync(ulong shortcutGameId, string sanitizedExtraInfo, CancellationToken ct)
+    public async Task SetGamesPlayedAsync(ulong shortcutGameId, string sanitizedExtraInfo, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         SessionRuntime? session = Volatile.Read(ref _activeSession);
         if (session is null || !session.Client.IsConnected || !session.IsLoggedOn)
-            return Task.CompletedTask;
+            return;
 
+        if (session.TryGetPersonaRaisedOnlineTimestamp(out long raisedTs))
+        {
+            TimeSpan elapsed = _time.GetElapsedTime(raisedTs);
+            TimeSpan remaining = PersonaOnlineSettleDelay - elapsed;
+            if (remaining > TimeSpan.Zero)
+            {
+                if (remaining > PersonaOnlineSettleDelay)
+                    remaining = PersonaOnlineSettleDelay;
+                await Task.Delay(remaining, _time, ct).ConfigureAwait(false);
+            }
+
+            session.ClearPersonaRaisedOnline();
+        }
+
+        ct.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (!ReferenceEquals(Volatile.Read(ref _activeSession), session)
+            || !session.Client.IsConnected
+            || !session.IsLoggedOn)
+        {
+            return;
+        }
+
+        string extraInfo = sanitizedExtraInfo ?? string.Empty;
         var msg = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
             EMsg.ClientGamesPlayedWithDataBlob,
             SteamKitProtobuf.Model);
@@ -482,11 +508,15 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         msg.Body.games_played.Add(new CMsgClientGamesPlayed.GamePlayed
         {
             game_id = shortcutGameId,
-            game_extra_info = sanitizedExtraInfo ?? string.Empty
+            game_extra_info = extraInfo
         });
 
         session.Client.Send(msg);
-        return Task.CompletedTask;
+        _diagnostics?.Record(
+            DiagnosticLevel.Info,
+            "Steam",
+            "STEAM_GAMES_PLAYED_SENT",
+            $"Sent ClientGamesPlayedWithDataBlob (gameId=0x{shortcutGameId:X16}, textLen={extraInfo.Length}).");
     }
 
     public Task ClearGamesPlayedAsync(CancellationToken ct)
@@ -505,6 +535,11 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
         msg.Body.client_os_type = ResolveClientOsTypeWireValue(session.Options.Platform);
         session.Client.Send(msg);
+        _diagnostics?.Record(
+            DiagnosticLevel.Info,
+            "Steam",
+            "STEAM_GAMES_PLAYED_CLEARED",
+            "Cleared ClientGamesPlayedWithDataBlob (empty games_played).");
         return Task.CompletedTask;
     }
 
@@ -525,6 +560,31 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         msg.Body.persona_state = (uint)(online ? EPersonaState.Online : EPersonaState.Offline);
         msg.Body.persona_set_by_user = false;
         session.Client.Send(msg);
+
+        if (online)
+        {
+            session.MarkPersonaRaisedOnline(_time.GetTimestamp());
+            ulong ownSteamId = session.GetOwnSteamId();
+            if (ownSteamId != 0)
+            {
+                session.SteamFriends.RequestFriendInfo(
+                    new SteamID(ownSteamId),
+                    EClientPersonaStateFlag.Status
+                    | EClientPersonaStateFlag.PlayerName
+                    | EClientPersonaStateFlag.Presence
+                    | EClientPersonaStateFlag.GameExtraInfo);
+            }
+        }
+        else
+        {
+            session.ClearPersonaRaisedOnline();
+        }
+
+        _diagnostics?.Record(
+            DiagnosticLevel.Info,
+            "Steam",
+            "STEAM_PERSONA_STATE_SENT",
+            $"Sent Steam session persona state change (online={online}).");
         return Task.CompletedTask;
     }
 
@@ -669,6 +729,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         }
 
         session.IsLoggedOn = false;
+        session.ClearPersonaRaisedOnline();
         session.PendingDisconnectResult = callback.Result;
         SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
 
@@ -685,6 +746,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
             return;
 
         session.IsLoggedOn = false;
+        session.ClearPersonaRaisedOnline();
         session.PendingDisconnectResult = callback.Result;
 
         SteamDisconnectReason reason = ClassifyDisconnectReason(callback.Result, userInitiated: false);
@@ -699,6 +761,7 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
     private void HandleDisconnected(SessionRuntime session, SteamClient.DisconnectedCallback callback)
     {
         session.IsLoggedOn = false;
+        session.ClearPersonaRaisedOnline();
         if (session.IsSuppressed || !ReferenceEquals(Volatile.Read(ref _activeSession), session))
             return;
 
@@ -933,6 +996,8 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
         private readonly List<IDisposable> _subscriptions = new(4);
 
         private long _ownSteamId64;
+        private long _personaRaisedOnlineTs;
+        private int _hasPersonaRaisedOnline;
         private int _disconnectEmitted;
         private Task? _pumpTask;
 
@@ -966,6 +1031,27 @@ internal sealed class SteamKit2Adapter : ISteamPresencePort
 
         public ulong GetOwnSteamId() => unchecked((ulong)Volatile.Read(ref _ownSteamId64));
         public void SetOwnSteamId(ulong steamId64) => Volatile.Write(ref _ownSteamId64, unchecked((long)steamId64));
+
+        public void MarkPersonaRaisedOnline(long timestamp)
+        {
+            Volatile.Write(ref _personaRaisedOnlineTs, timestamp);
+            Volatile.Write(ref _hasPersonaRaisedOnline, 1);
+        }
+
+        public void ClearPersonaRaisedOnline()
+            => Volatile.Write(ref _hasPersonaRaisedOnline, 0);
+
+        public bool TryGetPersonaRaisedOnlineTimestamp(out long timestamp)
+        {
+            if (Volatile.Read(ref _hasPersonaRaisedOnline) != 0)
+            {
+                timestamp = Volatile.Read(ref _personaRaisedOnlineTs);
+                return true;
+            }
+
+            timestamp = 0;
+            return false;
+        }
 
         public void RegisterCallbacks(
             Action onConnected,

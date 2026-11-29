@@ -1,7 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:u="https://irihi.tech/ursa"
-             xmlns:domain="using:WhatAmIPlaying.Core.Domain"
              xmlns:vm="using:WhatAmIPlaying.UI.ViewModels"
              xmlns:conv="using:WhatAmIPlaying.UI.Converters"
              x:Class="WhatAmIPlaying.UI.Views.SettingsDiagnosticsView"
@@ -51,11 +50,20 @@
                               Header="{Binding Loc[Settings.PersonaBannerTitle]}"
                               Content="{Binding Loc[Settings.PersonaBannerBody]}"
                               CanClose="False" />
-                    <u:Form LabelPosition="Top">
-                        <u:EnumSelector u:FormItem.Label="{Binding Loc[Settings.PersonaSection]}"
-                                        EnumType="{x:Type domain:PersonaOnlineMode}"
-                                        Value="{Binding PersonaOnlineMode, Mode=TwoWay}" />
-                    </u:Form>
+                    <StackPanel Spacing="8">
+                        <RadioButton GroupName="PersonaOnlineMode"
+                                     IsChecked="{Binding IsAutoOnlineMode, Mode=OneWay}"
+                                     Command="{Binding SelectAutoOnlineModeCommand}">
+                            <TextBlock Text="{Binding Loc[Persona.AutoOnlineWhenReporting]}"
+                                       TextWrapping="Wrap" />
+                        </RadioButton>
+                        <RadioButton GroupName="PersonaOnlineMode"
+                                     IsChecked="{Binding IsPassiveOnlyMode, Mode=OneWay}"
+                                     Command="{Binding SelectPassiveOnlyModeCommand}">
+                            <TextBlock Text="{Binding Loc[Persona.PassiveOnly]}"
+                                       TextWrapping="Wrap" />
+                        </RadioButton>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

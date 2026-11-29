@@ -165,7 +165,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
             _localConfig = (await _configStore.LoadLocalDeviceConfigAsync(ct)).WithClampedTimings();
 
             await _fsm.UpdateDeviceTagAsync(_localConfig.Identity.DeviceTag, ct);
-            _fsm.SetPersonaOnlineMode(_appConfig.PersonaOnlineMode);
+            await _fsm.SetPersonaOnlineModeAsync(_appConfig.PersonaOnlineMode, ct);
 
             RestorePersistedPrivacyPauseLocked();
 
@@ -266,7 +266,7 @@ public sealed class SteamSessionSupervisor : IAsyncDisposable
         try
         {
             _appConfig = clamped;
-            _fsm.SetPersonaOnlineMode(clamped.PersonaOnlineMode);
+            await _fsm.SetPersonaOnlineModeAsync(clamped.PersonaOnlineMode, ct);
             await ReevaluateRulesLockedAsync(allowZeroDebounceRehydration: false, ct);
         }
         finally

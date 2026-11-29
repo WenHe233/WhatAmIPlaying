@@ -208,7 +208,7 @@ public sealed record AppConfig(
         new(
             SchemaVersion: CurrentSchemaVersion,
             BroadcastLanguage: broadcastLanguage,
-            PersonaOnlineMode: PersonaOnlineMode.PassiveOnly,
+            PersonaOnlineMode: PersonaOnlineMode.AutoOnlineWhenReporting,
             MusicDisplayMode: MusicDisplayMode.LiveTrack,
             MusicTemplate: "🎵 {title} - {artist}",
             MusicStaticTemplate: "🎵 Listening on {source}",
@@ -394,7 +394,7 @@ public sealed record MatchExplanation(
         YieldedToExternalShortcut: false,
         BlockingRealSteamAppId: null,
         ObservedPersona: ObservedPersonaKind.Unknown,
-        ConfiguredPersonaMode: PersonaOnlineMode.PassiveOnly,
+        ConfiguredPersonaMode: PersonaOnlineMode.AutoOnlineWhenReporting,
         IsSteamConnected: false,
         ModIdEchoVerified: false,
         IsFallbackMode: false,
