@@ -203,16 +203,81 @@ jobs:
       - name: Install .NET 10 Android workload
         run: dotnet workload install android
 
-      - name: Publish Android Release APK (single-ABI arm64-v8a)
-        run: |
-          dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
-            -c Release \
-            -f net10.0-android \
-            -r android-arm64 \
-            -o ./dist/android-arm64
-
-      - name: Verify arm64-v8a APK <= 35 MB, 16 KB ELF LOAD alignment & zipalign
+      - name: Prepare Android signing keystore (from repository secrets)
+        id: android-keystore
         shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            if [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASS}" ] || [ -z "${ANDROID_STORE_PASS}" ]; then
+              echo "FATAL: ANDROID_KEYSTORE_BASE64 is configured, but ANDROID_KEY_ALIAS / ANDROID_KEY_PASS / ANDROID_STORE_PASS is missing."
+              exit 1
+            fi
+
+            KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+
+            CERT_SHA256_COLON=$(LC_ALL=C keytool -list -v \
+              -keystore "${KEYSTORE_PATH}" \
+              -alias "${ANDROID_KEY_ALIAS}" \
+              -storepass:env ANDROID_STORE_PASS \
+              | awk '/SHA256:/ { print $2; exit }')
+            EXPECTED_SHA256=$(printf '%s' "${CERT_SHA256_COLON}" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if [ -z "${EXPECTED_SHA256}" ]; then
+              echo "FATAL: Failed to read SHA-256 certificate fingerprint from release keystore."
+              exit 1
+            fi
+
+            echo "android_signed=true" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=${EXPECTED_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "cert_sha256_colon=${CERT_SHA256_COLON}" >> "$GITHUB_OUTPUT"
+            echo "Fixed Android release keystore prepared (SHA-256: ${CERT_SHA256_COLON})."
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 is unavailable (e.g. fork PR); falling back to ephemeral debug signing."
+            echo "android_signed=false" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=" >> "$GITHUB_OUTPUT"
+            echo "cert_sha256_colon=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish Android Release APK (single-ABI arm64-v8a)
+        shell: bash
+        env:
+          ANDROID_SIGNED: ${{ steps.android-keystore.outputs.android_signed }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          if [ "${ANDROID_SIGNED}" = "true" ]; then
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-arm64 \
+              -p:AndroidKeyStore=true \
+              -p:AndroidSigningKeyStore="${RUNNER_TEMP}/release.keystore" \
+              -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
+              -p:AndroidSigningKeyPass="env:ANDROID_KEY_PASS" \
+              -p:AndroidSigningStorePass="env:ANDROID_STORE_PASS" \
+              -o ./dist/android-arm64
+          else
+            dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
+              -c Release \
+              -f net10.0-android \
+              -r android-arm64 \
+              -o ./dist/android-arm64
+          fi
+
+      - name: Verify arm64-v8a APK <= 35 MB, 16 KB ELF LOAD alignment, zipalign & signature
+        shell: bash
+        env:
+          ANDROID_SIGNED: ${{ steps.android-keystore.outputs.android_signed }}
+          EXPECTED_SHA256: ${{ steps.android-keystore.outputs.expected_sha256 }}
         run: |
           set -euo pipefail
 
@@ -273,9 +338,35 @@ jobs:
             echo "::notice::Android build-tools zipalign not found under $ANDROID_SDK_DIR; skipped zipalign check."
           fi
 
+          APKSIGNER=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            echo "Running apksigner verification with: $APKSIGNER"
+            SIGN_OUT=$("$APKSIGNER" verify --print-certs "$APK")
+            echo "$SIGN_OUT"
+            ACTUAL_SHA256=$(printf '%s\n' "$SIGN_OUT" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')
+            if [ "${ANDROID_SIGNED}" = "true" ]; then
+              if [ -z "${ACTUAL_SHA256}" ] || [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+                echo "FAIL: APK signing certificate SHA-256 mismatch! expected=${EXPECTED_SHA256}, actual=${ACTUAL_SHA256}"
+                exit 1
+              fi
+              echo "Fixed Android release signature verified (SHA-256: ${ACTUAL_SHA256})."
+            fi
+          elif [ "${ANDROID_SIGNED}" = "true" ]; then
+            echo "FATAL: apksigner not found under $ANDROID_SDK_DIR; cannot verify fixed release signature."
+            exit 1
+          fi
+
+          mkdir -p ./dist/android-arm64-preview
+          cp "$APK" ./dist/android-arm64-preview/WhatAmIPlaying-preview-android-arm64-v8a.apk
+
+      - name: Cleanup keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
       - name: Upload Android arm64-v8a APK preview artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-arm64-apk-preview
-          path: ./dist/android-arm64/*.apk
+          path: ./dist/android-arm64-preview/*.apk
           retention-days: 7

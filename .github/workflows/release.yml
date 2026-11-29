@@ -395,6 +395,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       android_signed: ${{ steps.android-keystore.outputs.android_signed }}
+      android_cert_sha256: ${{ steps.android-keystore.outputs.cert_sha256_colon }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -413,21 +414,46 @@ jobs:
       - name: Install .NET 10 Android workload
         run: dotnet workload install android
 
-      - name: Prepare Android release signing keystore (optional)
+      - name: Prepare Android release signing keystore (from repository secrets)
         id: android-keystore
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
         run: |
           set -euo pipefail
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            if [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASS}" ] || [ -z "${ANDROID_STORE_PASS}" ]; then
+              echo "FATAL: ANDROID_KEYSTORE_BASE64 is configured, but ANDROID_KEY_ALIAS / ANDROID_KEY_PASS / ANDROID_STORE_PASS is missing."
+              exit 1
+            fi
+
             KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
             chmod 600 "${KEYSTORE_PATH}"
+
+            CERT_SHA256_COLON=$(LC_ALL=C keytool -list -v \
+              -keystore "${KEYSTORE_PATH}" \
+              -alias "${ANDROID_KEY_ALIAS}" \
+              -storepass:env ANDROID_STORE_PASS \
+              | awk '/SHA256:/ { print $2; exit }')
+            EXPECTED_SHA256=$(printf '%s' "${CERT_SHA256_COLON}" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if [ -z "${EXPECTED_SHA256}" ]; then
+              echo "FATAL: Failed to extract SHA-256 certificate fingerprint from release keystore."
+              exit 1
+            fi
+
             echo "android_signed=true" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=${EXPECTED_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "cert_sha256_colon=${CERT_SHA256_COLON}" >> "$GITHUB_OUTPUT"
+            echo "Fixed Android release keystore prepared (SHA-256: ${CERT_SHA256_COLON})."
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; building debug-signed/unsigned release fallback APKs."
             echo "android_signed=false" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=" >> "$GITHUB_OUTPUT"
+            echo "cert_sha256_colon=" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish Android arm64-v8a Release APK (-r android-arm64)
@@ -451,8 +477,8 @@ jobs:
               -p:AndroidKeyStore=true \
               -p:AndroidSigningKeyStore="${RUNNER_TEMP}/release.keystore" \
               -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
-              -p:AndroidSigningKeyPass="${ANDROID_KEY_PASS}" \
-              -p:AndroidSigningStorePass="${ANDROID_STORE_PASS}" \
+              -p:AndroidSigningKeyPass="env:ANDROID_KEY_PASS" \
+              -p:AndroidSigningStorePass="env:ANDROID_STORE_PASS" \
               -o ./dist/android-arm64
           else
             dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
@@ -485,8 +511,8 @@ jobs:
               -p:AndroidKeyStore=true \
               -p:AndroidSigningKeyStore="${RUNNER_TEMP}/release.keystore" \
               -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
-              -p:AndroidSigningKeyPass="${ANDROID_KEY_PASS}" \
-              -p:AndroidSigningStorePass="${ANDROID_STORE_PASS}" \
+              -p:AndroidSigningKeyPass="env:ANDROID_KEY_PASS" \
+              -p:AndroidSigningStorePass="env:ANDROID_STORE_PASS" \
               -o ./dist/android-x64
           else
             dotnet publish src/WhatAmIPlaying.Android/WhatAmIPlaying.Android.csproj \
@@ -498,10 +524,12 @@ jobs:
               -o ./dist/android-x64
           fi
 
-      - name: Verify <= 35 MB, 16 KB ELF LOAD alignment, zipalign & rename APKs
+      - name: Verify <= 35 MB, 16 KB ELF LOAD alignment, zipalign, signature & rename APKs
         shell: bash
         env:
           VER: ${{ needs.test-gate.outputs.version }}
+          ANDROID_SIGNED: ${{ steps.android-keystore.outputs.android_signed }}
+          EXPECTED_SHA256: ${{ steps.android-keystore.outputs.expected_sha256 }}
         run: |
           set -euo pipefail
           mkdir -p ./releases/android
@@ -585,7 +613,30 @@ jobs:
             echo "::notice::Android build-tools zipalign not found under $ANDROID_SDK_DIR; skipped zipalign check."
           fi
 
-          # 4. Rename APKs cleanly for GitHub Releases / Obtainium / IzzyOnDroid
+          # 4. apksigner certificate verification gate
+          APKSIGNER=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            for target_apk in "$ARM64_APK" "$X64_APK"; do
+              SIGN_OUT=$("$APKSIGNER" verify --print-certs "$target_apk")
+              echo "=== apksigner verify ($(basename "$target_apk")) ==="
+              echo "$SIGN_OUT"
+              ACTUAL_SHA256=$(printf '%s\n' "$SIGN_OUT" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')
+              if [ "${ANDROID_SIGNED}" = "true" ]; then
+                if [ -z "${ACTUAL_SHA256}" ] || [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+                  echo "FAIL: $(basename "$target_apk") certificate SHA-256 mismatch! expected=${EXPECTED_SHA256}, actual=${ACTUAL_SHA256}"
+                  exit 1
+                fi
+              fi
+            done
+            if [ "${ANDROID_SIGNED}" = "true" ]; then
+              echo "Fixed Android release signature verified across both ABIs (SHA-256: ${EXPECTED_SHA256})."
+            fi
+          elif [ "${ANDROID_SIGNED}" = "true" ]; then
+            echo "FATAL: apksigner not found under $ANDROID_SDK_DIR; cannot verify release APK signatures."
+            exit 1
+          fi
+
+          # 5. Rename APKs cleanly for GitHub Releases / Obtainium / IzzyOnDroid
           cp "$ARM64_APK" "./releases/android/WhatAmIPlaying-v${VER}-android-arm64-v8a.apk"
           cp "$X64_APK" "./releases/android/WhatAmIPlaying-v${VER}-android-x86_64.apk"
           ls -lh ./releases/android
@@ -646,6 +697,7 @@ jobs:
           TAG: ${{ needs.test-gate.outputs.tag }}
           WIN_SIGNED: ${{ needs.package-windows.outputs.windows_signed }}
           AND_SIGNED: ${{ needs.package-android.outputs.android_signed }}
+          AND_CERT_SHA256: ${{ needs.package-android.outputs.android_cert_sha256 }}
         run: |
           set -euo pipefail
           BODY_FILE="${RUNNER_TEMP}/release-body.md"
@@ -678,6 +730,13 @@ jobs:
           - **Android（推荐 Obtainium，自动绕过 Android 13–16 受限设置并支持自动更新）**：在 [Obtainium](https://obtainium.imranr.dev/) 中导入附件 \`obtainium.json\` 或仓库地址 \`https://github.com/WenHe233/WhatAmIPlaying\`。
           - **Android 直接安装**：绝大多数手机下载 \`WhatAmIPlaying-v${VER}-android-arm64-v8a.apk\`（模拟器/x86_64 设备下载 \`WhatAmIPlaying-v${VER}-android-x86_64.apk\`）。
           - **完整性校验 / Checksums**：请使用 \`SHA256SUMS.txt\` 及 GitHub Artifact Attestations 校验下载文件。
+          EOF
+
+          if [ "${AND_SIGNED}" = "true" ] && [ -n "${AND_CERT_SHA256}" ]; then
+            echo "- **Android 固定签名证书 SHA-256 / APK Signing Certificate SHA-256**：\`${AND_CERT_SHA256}\`" >> "$BODY_FILE"
+          fi
+
+          cat <<'EOF' >> "$BODY_FILE"
 
           ---
           EOF
