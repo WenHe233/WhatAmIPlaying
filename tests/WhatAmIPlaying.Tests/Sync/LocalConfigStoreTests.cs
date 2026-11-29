@@ -366,4 +366,65 @@ public sealed class LocalConfigStoreTests : IDisposable
         await File.WriteAllTextAsync(store.AppConfigPath, zeroVersionJson, Encoding.UTF8, ct);
         await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAppConfigAsync(ct));
     }
+
+    [Fact]
+    public async Task AppConfig_LegacyJsonWithoutDisabledPresetCategories_DeserializesCleanlyAndNormalizesOnRoundtrip()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var store = new LocalConfigStore(_tempDir, PlatformKind.Windows, _time);
+
+        const string legacyV1JsonWithoutDisabledCategories = """
+            {
+              "schemaVersion": 1,
+              "broadcastLanguage": "en-US",
+              "personaOnlineMode": "AutoOnlineWhenReporting",
+              "musicDisplayMode": "LiveTrack",
+              "musicTemplate": "🎵 {title} - {artist}",
+              "musicStaticTemplate": "🎵 Listening on {source}",
+              "allowedMediaSources": ["spotify.exe"],
+              "entryDebounceSeconds": 12,
+              "exitGraceSeconds": 4,
+              "mediaTrackDebounceSeconds": 7,
+              "windowsAfkMinutes": 5,
+              "windowsFullscreenAfkMinutes": 15,
+              "customRules": [],
+              "presetOverrides": [],
+              "tombstones": [],
+              "lastModifiedUtc": "2026-11-28T12:00:00+00:00",
+              "lastModifiedByTag": "legacy-win"
+            }
+            """;
+
+        await File.WriteAllTextAsync(store.AppConfigPath, legacyV1JsonWithoutDisabledCategories, Encoding.UTF8, ct);
+        AppConfig loadedLegacy = await store.LoadAppConfigAsync(ct);
+
+        Assert.Equal(1, loadedLegacy.SchemaVersion);
+        Assert.Equal("en-US", loadedLegacy.BroadcastLanguage);
+        Assert.NotNull(loadedLegacy.DisabledPresetCategories);
+        Assert.Empty(loadedLegacy.DisabledPresetCategories);
+
+        // Explicit null value in JSON also normalizes cleanly to empty list.
+        string legacyNullFieldJson = legacyV1JsonWithoutDisabledCategories.Replace(
+            "\"lastModifiedByTag\": \"legacy-win\"",
+            "\"lastModifiedByTag\": \"legacy-win\",\n  \"disabledPresetCategories\": null",
+            StringComparison.Ordinal);
+        await File.WriteAllTextAsync(store.AppConfigPath, legacyNullFieldJson, Encoding.UTF8, ct);
+        AppConfig loadedNullField = await store.LoadAppConfigAsync(ct);
+        Assert.NotNull(loadedNullField.DisabledPresetCategories);
+        Assert.Empty(loadedNullField.DisabledPresetCategories);
+
+        // Mixed-case, whitespace, and duplicate category entries normalize and pass SecretLeakScanner cleanly.
+        AppConfig updated = loadedLegacy with
+        {
+            DisabledPresetCategories = [" Dev ", "ANIME_GAME", "", "   ", "dev"]
+        };
+        await store.SaveAppConfigAsync(updated, ct);
+
+        string persistedJson = await File.ReadAllTextAsync(store.AppConfigPath, ct);
+        Assert.Contains("\"disabledPresetCategories\"", persistedJson, StringComparison.Ordinal);
+        Assert.False(SecretLeakScanner.ContainsPotentialSecret(persistedJson));
+
+        AppConfig reloaded = await store.LoadAppConfigAsync(ct);
+        Assert.Equal(["anime_game", "dev"], reloaded.DisabledPresetCategories);
+    }
 }

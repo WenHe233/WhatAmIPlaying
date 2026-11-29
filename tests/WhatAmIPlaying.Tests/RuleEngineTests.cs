@@ -298,4 +298,226 @@ public sealed class RuleEngineTests
         Assert.Contains("UnsupportedNonBacktracking", faultRes.Explanation.RuleFaultDetail, StringComparison.Ordinal);
         Assert.Null(faultRes.Explanation.QuickAddPlatformId);
     }
+
+    [Fact]
+    public void PresetCategories_NormalizationAndAppConfigHelpers_WorkDeterministically()
+    {
+        Assert.Equal(
+            [PresetCategories.AnimeGame, PresetCategories.Game, PresetCategories.Emulator, PresetCategories.Creative, PresetCategories.Dev],
+            PresetCategories.OrderedAll);
+
+        Assert.Equal("anime_game", PresetCategories.Normalize("  ANIME_GAME \t"));
+        Assert.Equal(string.Empty, PresetCategories.Normalize(null));
+        Assert.Equal(string.Empty, PresetCategories.Normalize("   "));
+
+        Assert.True(PresetCategories.IsKnown("anime_game"));
+        Assert.True(PresetCategories.IsKnown(" Dev "));
+        Assert.False(PresetCategories.IsKnown("unknown_category"));
+        Assert.False(PresetCategories.IsKnown(null));
+
+        Assert.Empty(PresetCategories.NormalizeCategoryList(null));
+        Assert.Empty(PresetCategories.NormalizeCategoryList(["", "   "]));
+        Assert.Equal(
+            ["anime_game", "dev", "game"],
+            PresetCategories.NormalizeCategoryList([" Game ", "ANIME_GAME", "", "dev", "DEV", "  "]));
+
+        AppConfig def = AppConfig.CreateDefault(nowUtc: BaseUtc);
+        Assert.NotNull(def.DisabledPresetCategories);
+        Assert.Empty(def.DisabledPresetCategories);
+        Assert.False(def.IsPresetCategoryDisabled(PresetCategories.AnimeGame));
+
+        AppConfig unnormalized = def with { DisabledPresetCategories = [" Dev ", "ANIME_GAME", "dev"] };
+        Assert.True(unnormalized.IsPresetCategoryDisabled("anime_game"));
+        Assert.True(unnormalized.IsPresetCategoryDisabled("DEV"));
+        Assert.False(unnormalized.IsPresetCategoryDisabled("game"));
+        Assert.False(unnormalized.IsPresetCategoryDisabled(null));
+
+        AppConfig clamped = unnormalized.WithClampedTimings();
+        Assert.Equal(["anime_game", "dev"], clamped.DisabledPresetCategories);
+
+        AppConfig nullDisabledClamped = (def with { DisabledPresetCategories = null }).WithClampedTimings();
+        Assert.NotNull(nullDisabledClamped.DisabledPresetCategories);
+        Assert.Empty(nullDisabledClamped.DisabledPresetCategories);
+    }
+
+    [Fact]
+    public void DisabledPresetCategories_SkipsBuiltInPresetsEvenWithOverrides_KeepsCustomRules_AndRestoresOverridesWhenReEnabled()
+    {
+        var fakeTime = new FakeTimeProvider(BaseUtc);
+        var engine = new RuleEngine(fakeTime);
+        var local = LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Windows));
+
+        var genshin = new ObservedApp(
+            "genshinimpact.exe", "Genshin Impact", "Genshin Impact", null, null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: true, IsAudioActive: true, ProcessKey: 301);
+        var valorant = new ObservedApp(
+            "valorant-win64-shipping.exe", "VALORANT", "VALORANT", null, null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: true, IsAudioActive: true, ProcessKey: 302);
+        var customApp = new ObservedApp(
+            "mycustomanime.exe", "My Custom Anime", "My Custom Anime", null, null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: false, IsAudioActive: true, ProcessKey: 303);
+
+        var presetOverride = new RuleOverride(
+            PresetId: "genshin-impact-win-global",
+            Enabled: true,
+            DisplayTemplateOverride: "Teyvat Adventure",
+            TrackingModeOverride: null,
+            UpdatedAtUtc: BaseUtc);
+
+        var customRule = new Rule(
+            RuleId: "custom-anime-rule",
+            Platform: PlatformKind.Windows,
+            TargetPlatformId: "mycustomanime.exe",
+            Tier: PriorityTier.NonSteamGame,
+            TrackingMode: TrackingMode.ProcessLifetime,
+            DisplayTemplate: "Custom Anime Title",
+            PathContains: null,
+            WindowTitleRegex: null,
+            JvmMainTargetRegex: null,
+            AllowRawWindowTitle: false,
+            Enabled: true,
+            UpdatedAtUtc: BaseUtc);
+
+        // 1. Disable anime_game category (even with mixed case/whitespace) while keeping PresetOverrides and CustomRules.
+        AppConfig disabledAnimeConfig = AppConfig.CreateDefault(broadcastLanguage: "en-US", nowUtc: BaseUtc) with
+        {
+            DisabledPresetCategories = [" Anime_Game "],
+            PresetOverrides = [presetOverride],
+            CustomRules = [customRule]
+        };
+
+        // Built-in anime_game preset is skipped even though PresetOverride has Enabled=true & DisplayTemplateOverride!
+        var disabledGenshinRes = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, genshin, [genshin], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, disabledAnimeConfig, local);
+        Assert.Null(disabledGenshinRes.Candidate);
+        Assert.Equal(RuleVerdictKind.NoRuleMatched, disabledGenshinRes.Explanation.Verdict);
+
+        // Other built-in categories (e.g. game) continue matching normally.
+        var enabledValorantRes = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, valorant, [valorant], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, disabledAnimeConfig, local);
+        Assert.NotNull(enabledValorantRes.Candidate);
+        Assert.Equal("VALORANT", enabledValorantRes.Candidate.DisplayText);
+        Assert.Equal("preset:valorant-win", enabledValorantRes.Candidate.RuleOrSourceId);
+
+        // User CustomRules remain completely unaffected by DisabledPresetCategories.
+        var customRuleRes = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, customApp, [customApp], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, disabledAnimeConfig, local);
+        Assert.NotNull(customRuleRes.Candidate);
+        Assert.Equal("Custom Anime Title", customRuleRes.Candidate.DisplayText);
+        Assert.Equal("custom-anime-rule", customRuleRes.Candidate.RuleOrSourceId);
+
+        // A custom rule explicitly targeting the same exe as a disabled preset still works independently.
+        AppConfig customOnGenshinConfig = disabledAnimeConfig with
+        {
+            CustomRules =
+            [
+                customRule with
+                {
+                    RuleId = "custom-genshin",
+                    TargetPlatformId = "genshinimpact.exe",
+                    DisplayTemplate = "My Custom Genshin Rule"
+                }
+            ]
+        };
+        var customOnGenshinRes = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, genshin, [genshin], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, customOnGenshinConfig, local);
+        Assert.NotNull(customOnGenshinRes.Candidate);
+        Assert.Equal("My Custom Genshin Rule", customOnGenshinRes.Candidate.DisplayText);
+        Assert.Equal("custom-genshin", customOnGenshinRes.Candidate.RuleOrSourceId);
+
+        // 2. Re-enable anime_game category -> preserved PresetOverrides automatically take effect again!
+        AppConfig reEnabledConfig = disabledAnimeConfig with { DisabledPresetCategories = [] };
+        var restoredGenshinRes = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, genshin, [genshin], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, reEnabledConfig, local);
+        Assert.NotNull(restoredGenshinRes.Candidate);
+        Assert.Equal("preset:genshin-impact-win-global", restoredGenshinRes.Candidate.RuleOrSourceId);
+        Assert.Equal("Teyvat Adventure", restoredGenshinRes.Candidate.DisplayText);
+    }
+
+    [Theory]
+    [InlineData(@"D:\Games\Snowbreak\snow\data\game\Game.exe")]
+    [InlineData("d:/games/snowbreak/snow/data/game/game.exe")]
+    [InlineData(@"D:\Games\Snowbreak\SNOW/Data\Game\game.exe")]
+    public void PathContains_TreatsBackslashAndForwardSlashEquivalently_MatchesSnowbreakWinGlobal(string pathHint)
+    {
+        var fakeTime = new FakeTimeProvider(BaseUtc);
+        var engine = new RuleEngine(fakeTime);
+        var config = AppConfig.CreateDefault(broadcastLanguage: "zh-CN", nowUtc: BaseUtc);
+        var local = LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Windows));
+
+        var snowbreakGlobal = new ObservedApp(
+            "game.exe", "Game", "Snowbreak", pathHint, null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: true, IsAudioActive: true, ProcessKey: 401);
+
+        var res = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, snowbreakGlobal, [snowbreakGlobal], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, config, local);
+
+        Assert.Equal(RuleVerdictKind.MatchedRule, res.Explanation.Verdict);
+        Assert.NotNull(res.Candidate);
+        Assert.Equal("preset:snowbreak-win-global", res.Candidate.RuleOrSourceId);
+        Assert.Equal("尘白禁区", res.Candidate.DisplayText);
+    }
+
+    [Fact]
+    public void PathContains_CustomRulesWithForwardOrBackSlashes_MatchAcrossOppositeSeparators()
+    {
+        var fakeTime = new FakeTimeProvider(BaseUtc);
+        var engine = new RuleEngine(fakeTime);
+        var local = LocalDeviceConfig.CreateDefault(DeviceIdentityFactory.CreateNew(PlatformKind.Windows));
+
+        var forwardSlashRule = new Rule(
+            RuleId: "r-forward",
+            Platform: PlatformKind.Windows,
+            TargetPlatformId: "launcher-game.exe",
+            Tier: PriorityTier.NonSteamGame,
+            TrackingMode: TrackingMode.ProcessLifetime,
+            DisplayTemplate: "Snow Forward Rule",
+            PathContains: "snow/data/game",
+            WindowTitleRegex: null,
+            JvmMainTargetRegex: null,
+            AllowRawWindowTitle: false,
+            Enabled: true,
+            UpdatedAtUtc: BaseUtc);
+
+        var backslashRule = forwardSlashRule with
+        {
+            RuleId = "r-back",
+            TargetPlatformId = "other-game.exe",
+            DisplayTemplate = "Backslash Rule",
+            PathContains = @"alpha\beta\gamma"
+        };
+
+        var config = AppConfig.CreateDefault(nowUtc: BaseUtc) with
+        {
+            CustomRules = [forwardSlashRule, backslashRule]
+        };
+
+        var appBackslashPath = new ObservedApp(
+            "launcher-game.exe", "Game", "Game", @"E:\Library\Snow\Data\Game\launcher-game.exe", null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: false, IsAudioActive: true, ProcessKey: 501);
+        var r1 = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, appBackslashPath, [appBackslashPath], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, config, local, presets: []);
+        Assert.Equal("Snow Forward Rule", r1.Candidate?.DisplayText);
+
+        var appForwardPath = new ObservedApp(
+            "other-game.exe", "Other", "Other", "e:/library/alpha/beta/gamma/other-game.exe", null,
+            IsForeground: true, IsVisibleSplitScreen: false, IsFullscreen: false, IsAudioActive: true, ProcessKey: 502);
+        var r2 = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, appForwardPath, [appForwardPath], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, config, local, presets: []);
+        Assert.Equal("Backslash Rule", r2.Candidate?.DisplayText);
+
+        var nonMatchingApp = appBackslashPath with { PathHintNormalized = @"E:\Library\Other\launcher-game.exe" };
+        var r3 = engine.Evaluate(
+            new ActivitySnapshot(BaseUtc, fakeTime.GetTimestamp(), PlatformKind.Windows, nonMatchingApp, [nonMatchingApp], TransientInterruptionKind.None),
+            null, IdleState.CreateActive(fakeTime.GetTimestamp()), PrivacyPauseState.Inactive, config, local, presets: []);
+        Assert.Null(r3.Candidate);
+    }
 }

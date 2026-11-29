@@ -11,7 +11,7 @@ using Xunit;
 public sealed class HardSensitiveDenylistTests
 {
     [Fact]
-    public void StrictLowercaseInvariant_CiGuard_AcrossAllDenylistsBrowsersMediaAnd73Presets()
+    public void StrictLowercaseInvariant_CiGuard_AcrossAllDenylistsBrowsersMediaAnd338Presets()
     {
         AssertAllLowercase(HardSensitiveDenylist.AndroidBlockedPackages, nameof(HardSensitiveDenylist.AndroidBlockedPackages));
         AssertAllLowercase(HardSensitiveDenylist.AndroidCallDialerPackages, nameof(HardSensitiveDenylist.AndroidCallDialerPackages));
@@ -27,16 +27,78 @@ public sealed class HardSensitiveDenylistTests
         Assert.NotEmpty(CuratedMediaPlayers.Set);
         AssertAllLowercase(CuratedMediaPlayers.Set, nameof(CuratedMediaPlayers));
 
-        Assert.Equal(73, PresetCatalog.BuiltIn.Count);
+        Assert.Equal(338, PresetCatalog.BuiltIn.Count);
         var seenPresetIds = new HashSet<string>(StringComparer.Ordinal);
+        var categoryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var byPlatformAndTarget = new Dictionary<(PlatformKind Platform, string TargetPlatformId), List<PresetRule>>();
+        var regexCompiler = new SafeRegexCompiler();
+
         foreach (PresetRule preset in PresetCatalog.BuiltIn)
         {
             Assert.True(seenPresetIds.Add(preset.PresetId), $"Duplicate presetId '{preset.PresetId}'.");
             Assert.False(string.IsNullOrWhiteSpace(preset.TargetPlatformId));
             Assert.Equal(preset.TargetPlatformId.ToLowerInvariant(), preset.TargetPlatformId);
+            Assert.False(
+                HardSensitiveDenylist.IsBlockedApp(preset.Platform, preset.TargetPlatformId),
+                $"Preset '{preset.PresetId}' conflicts with HardSensitiveDenylist.");
+            Assert.False(
+                LauncherIgnoreList.Contains(preset.TargetPlatformId),
+                $"Preset '{preset.PresetId}' conflicts with LauncherIgnoreList.");
+            Assert.False(
+                KnownBrowserExecutables.Contains(preset.TargetPlatformId),
+                $"Preset '{preset.PresetId}' conflicts with KnownBrowserExecutables.");
+
             if (preset.PathContains is not null)
                 Assert.Equal(preset.PathContains.ToLowerInvariant(), preset.PathContains);
+
+            if (!string.IsNullOrEmpty(preset.JvmMainTargetRegex))
+            {
+                var (compiled, err, msg) = regexCompiler.TryCompile(preset.JvmMainTargetRegex);
+                Assert.True(compiled is not null, $"Preset '{preset.PresetId}' JvmMainTargetRegex failed: {err} ({msg})");
+            }
+
+            Assert.False(string.IsNullOrWhiteSpace(preset.Category));
+            Assert.Equal(PresetCategories.Normalize(preset.Category), preset.Category);
+            Assert.True(PresetCategories.IsKnown(preset.Category), $"Unknown preset category '{preset.Category}'.");
             Assert.NotEmpty(preset.DisplayNameI18n);
+
+            categoryCounts[preset.Category] = categoryCounts.GetValueOrDefault(preset.Category) + 1;
+
+            var key = (preset.Platform, preset.TargetPlatformId);
+            if (!byPlatformAndTarget.TryGetValue(key, out List<PresetRule>? group))
+            {
+                group = [];
+                byPlatformAndTarget[key] = group;
+            }
+            group.Add(preset);
+        }
+
+        Assert.Equal(PresetCategories.OrderedAll.Count, categoryCounts.Count);
+        foreach (string category in PresetCategories.OrderedAll)
+        {
+            Assert.True(
+                categoryCounts.TryGetValue(category, out int count) && count > 0,
+                $"Expected built-in presets for category '{category}'.");
+        }
+
+        Assert.Equal(169, categoryCounts[PresetCategories.AnimeGame]);
+
+        foreach (KeyValuePair<(PlatformKind Platform, string TargetPlatformId), List<PresetRule>> kv in byPlatformAndTarget)
+        {
+            if (kv.Value.Count <= 1)
+                continue;
+
+            var distinctPaths = new HashSet<string>(StringComparer.Ordinal);
+            foreach (PresetRule duplicate in kv.Value)
+            {
+                Assert.False(
+                    string.IsNullOrWhiteSpace(duplicate.PathContains),
+                    $"Duplicate ({kv.Key.Platform}, {kv.Key.TargetPlatformId}) preset '{duplicate.PresetId}' must specify PathContains.");
+                string normalizedPath = duplicate.PathContains.Replace('\\', '/');
+                Assert.True(
+                    distinctPaths.Add(normalizedPath),
+                    $"Duplicate ({kv.Key.Platform}, {kv.Key.TargetPlatformId}) presets share PathContains '{duplicate.PathContains}'.");
+            }
         }
     }
 

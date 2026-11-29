@@ -357,4 +357,113 @@ public sealed class ConfigMergerTests
             () => ConfigMerger.Merge(cfg, cfg, futureV2, T0.AddMinutes(5)));
         Assert.Equal("REJECTED_FUTURE_SCHEMA", ex.StatusCode);
     }
+
+    [Fact]
+    public void DisabledPresetCategories_ThreeWayMerge_PreservesSingleSideChangesResolvesConflictsByLwwAndUpdatesSemanticEquals()
+    {
+        DateTimeOffset tLocal = T0.AddHours(1);
+        DateTimeOffset tRemote = T0.AddHours(2);
+        DateTimeOffset now = T0.AddHours(3);
+
+        AppConfig baseCfg = AppConfig.CreateDefault("zh-CN", "base", T0) with
+        {
+            DisabledPresetCategories = []
+        };
+
+        // 1. Local disables anime_game (older), while remote only changes BroadcastLanguage (newer) -> BOTH preserved!
+        AppConfig localChangedCategories = baseCfg with
+        {
+            DisabledPresetCategories = [" ANIME_GAME ", "anime_game"],
+            LastModifiedUtc = tLocal,
+            LastModifiedByTag = "dev-local"
+        };
+        AppConfig remoteChangedLangOnly = baseCfg with
+        {
+            BroadcastLanguage = "ja-JP",
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "dev-remote"
+        };
+
+        ConfigMergeResult merge1 = ConfigMerger.Merge(baseCfg, localChangedCategories, remoteChangedLangOnly, now);
+        Assert.Equal(["anime_game"], merge1.MergedConfig.DisabledPresetCategories);
+        Assert.Equal("ja-JP", merge1.MergedConfig.BroadcastLanguage);
+        Assert.True(merge1.HasLocalChangesToPersist);
+        Assert.True(merge1.HasRemoteChangesToPush);
+
+        // 2. Single-side re-enable: base had ["anime_game", "dev"], local re-enables "dev", remote untouched.
+        AppConfig baseTwoDisabled = baseCfg with { DisabledPresetCategories = ["anime_game", "dev"] };
+        AppConfig localReEnabledDev = baseTwoDisabled with
+        {
+            DisabledPresetCategories = ["anime_game"],
+            LastModifiedUtc = tLocal,
+            LastModifiedByTag = "dev-local"
+        };
+        ConfigMergeResult merge2 = ConfigMerger.Merge(baseTwoDisabled, localReEnabledDev, baseTwoDisabled, now);
+        Assert.Equal(["anime_game"], merge2.MergedConfig.DisabledPresetCategories);
+        Assert.False(merge2.HasLocalChangesToPersist);
+        Assert.True(merge2.HasRemoteChangesToPush);
+
+        // 3. SemanticEquals detects differences solely in DisabledPresetCategories.
+        AppConfig remoteDisabledCreativeOnly = baseCfg with
+        {
+            DisabledPresetCategories = ["creative"],
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "dev-remote"
+        };
+        ConfigMergeResult merge3 = ConfigMerger.Merge(baseCfg, baseCfg, remoteDisabledCreativeOnly, now);
+        Assert.Equal(["creative"], merge3.MergedConfig.DisabledPresetCategories);
+        Assert.True(merge3.HasLocalChangesToPersist);
+        Assert.False(merge3.HasRemoteChangesToPush);
+
+        // 4. SemanticEquals treats casing/order/duplicate differences as identical (no-op sync).
+        AppConfig equivalentLocal = baseCfg with
+        {
+            DisabledPresetCategories = ["DEV", "anime_game", "dev", " "],
+            LastModifiedUtc = tLocal,
+            LastModifiedByTag = "dev-a"
+        };
+        AppConfig equivalentRemote = baseCfg with
+        {
+            DisabledPresetCategories = ["anime_game", "dev"],
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "dev-b"
+        };
+        ConfigMergeResult noOpNormalized = ConfigMerger.Merge(baseCfg, equivalentLocal, equivalentRemote, now);
+        Assert.Equal(["anime_game", "dev"], noOpNormalized.MergedConfig.DisabledPresetCategories);
+        Assert.False(noOpNormalized.HasLocalChangesToPersist);
+        Assert.False(noOpNormalized.HasRemoteChangesToPush);
+
+        // 5. Concurrent conflicting changes resolve by newer timestamp, and equal-timestamp ties break commutatively by tag.
+        AppConfig conflictOlder = baseCfg with
+        {
+            DisabledPresetCategories = ["anime_game"],
+            LastModifiedUtc = tLocal,
+            LastModifiedByTag = "dev-z"
+        };
+        AppConfig conflictNewer = baseCfg with
+        {
+            DisabledPresetCategories = ["emulator"],
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "dev-a"
+        };
+        ConfigMergeResult newerWins = ConfigMerger.Merge(baseCfg, conflictOlder, conflictNewer, now);
+        Assert.Equal(["emulator"], newerWins.MergedConfig.DisabledPresetCategories);
+
+        AppConfig tieAlpha = baseCfg with
+        {
+            DisabledPresetCategories = ["anime_game"],
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "device-alpha"
+        };
+        AppConfig tieZeta = baseCfg with
+        {
+            DisabledPresetCategories = ["dev", "game"],
+            LastModifiedUtc = tRemote,
+            LastModifiedByTag = "device-zeta"
+        };
+        ConfigMergeResult tieAB = ConfigMerger.Merge(baseCfg, tieAlpha, tieZeta, now);
+        ConfigMergeResult tieBA = ConfigMerger.Merge(baseCfg, tieZeta, tieAlpha, now);
+        Assert.Equal(["dev", "game"], tieAB.MergedConfig.DisabledPresetCategories);
+        Assert.Equal(["dev", "game"], tieBA.MergedConfig.DisabledPresetCategories);
+    }
 }

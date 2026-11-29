@@ -2,6 +2,7 @@ namespace WhatAmIPlaying.Tests.Sync;
 
 using System.Text.Json;
 using WhatAmIPlaying.Core.Domain;
+using WhatAmIPlaying.Core.Rules;
 using WhatAmIPlaying.Core.Serialization;
 using WhatAmIPlaying.Sync;
 using Xunit;
@@ -42,7 +43,8 @@ public sealed class SecretLeakScannerTests
             PresetOverrides =
             [
                 new RuleOverride("preset-minecraft", true, "Minecraft", null, new DateTimeOffset(2026, 11, 28, 11, 30, 0, TimeSpan.Zero))
-            ]
+            ],
+            DisabledPresetCategories = [PresetCategories.AnimeGame, PresetCategories.Dev]
         };
 
         string cleanJson = JsonSerializer.Serialize(cleanConfig, WaipConfigJsonContext.Default.AppConfig);
