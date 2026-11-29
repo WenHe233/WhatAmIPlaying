@@ -145,6 +145,106 @@ public sealed class AndroidCrossPlatformFixesTests
     }
 
     [Fact]
+    public async Task SteamSessionSupervisor_StandbySleeping_RapidWakeDuringInFlightGracefulDisconnect_ReconnectsImmediately()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider(BaseUtc);
+        await using var delayedPort = new DelayedDisconnectSteamPort();
+
+        var act = new TestActivityMonitor();
+        var med = new TrackingMediaMonitor();
+        var idle = new TestIdleMonitor();
+        var localSteam = new TestLocalSteamDetector();
+        var net = new TestNetworkMonitor();
+        var creds = new InMemoryCredentialStore();
+        await creds.WriteSteamCredentialsAsync(TestHelpers.CreateCredentials(), ct);
+        var store = new InMemoryConfigStore(PlatformKind.Android, time, fixedDeviceTag: 0x2B8);
+
+        await using var sup = new SteamSessionSupervisor(
+            PlatformKind.Android, delayedPort, act, med, idle, localSteam, net, creds, store, time,
+            new DiagnosticRingBuffer(time), jitterFactorProvider: () => 0.0, fsmJitterMsProvider: () => 0);
+
+        await sup.StartAsync(ct);
+        await TestPump.WaitUntilAsync(() => sup.IsSteamConnected && delayedPort.ConnectCount == 1, ct);
+
+        // Hold Disconnected(GracefulLocal) emission until AFTER IdleReason.Active is processed!
+        delayedPort.HoldNextGracefulDisconnectEvent = true;
+        idle.Push(new IdleState(true, IdleReason.StandbySleeping, TimeSpan.FromSeconds(60), time.GetTimestamp()));
+        await TestPump.WaitUntilAsync(() => delayedPort.DisconnectCount == 1 && sup.GetDashboardSnapshot().LiveMatch.IsStandbySleeping, ct);
+
+        // Wake arrives BEFORE SteamEventLoop drains Disconnected(GracefulLocal) (so _isSteamConnected is still true!)
+        idle.Push(IdleState.CreateActive(time.GetTimestamp()));
+        await TestPump.WaitUntilAsync(() => !sup.GetDashboardSnapshot().LiveMatch.IsStandbySleeping, ct);
+
+        // Now deliver the delayed GracefulLocal disconnect -> Supervisor MUST immediately reconnect instead of staying dead!
+        delayedPort.ReleaseHeldGracefulDisconnectEvent();
+        await TestPump.WaitUntilAsync(() => sup.IsSteamConnected && delayedPort.ConnectCount == 2, ct);
+
+        DashboardSnapshot recovered = sup.GetDashboardSnapshot();
+        Assert.True(recovered.IsSteamConnected);
+        Assert.False(recovered.LiveMatch.IsStandbySleeping);
+        Assert.Equal(PresenceVisualState.ConnectedIdle, recovered.VisualState);
+    }
+
+    [Fact]
+    public async Task SteamSessionSupervisor_ActiveWake_ClearsStaleDozeAndHandlesInFlightConnectDuringStandby()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider(BaseUtc);
+        await using var port = new DelayedDisconnectSteamPort();
+
+        var act = new TestActivityMonitor();
+        var med = new TrackingMediaMonitor();
+        var idle = new TestIdleMonitor();
+        var localSteam = new TestLocalSteamDetector();
+        var net = new TestNetworkMonitor();
+        var creds = new InMemoryCredentialStore();
+        await creds.WriteSteamCredentialsAsync(TestHelpers.CreateCredentials(), ct);
+        var store = new InMemoryConfigStore(PlatformKind.Android, time, fixedDeviceTag: 0x2B9);
+
+        await using var sup = new SteamSessionSupervisor(
+            PlatformKind.Android, port, act, med, idle, localSteam, net, creds, store, time,
+            new DiagnosticRingBuffer(time), jitterFactorProvider: () => 0.0, fsmJitterMsProvider: () => 0);
+
+        await sup.StartAsync(ct);
+        await TestPump.WaitUntilAsync(() => sup.IsSteamConnected && port.ConnectCount == 1, ct);
+
+        // Part A: Enter Deep Doze and lose Steam connection; then Active wake arrives even if OEM dropped DozeExited!
+        net.Push(new NetworkEvent(NetworkEventKind.DozeEntered, false, time.GetTimestamp()));
+        await TestPump.SettleAsync(ct);
+        port.EmitServerDisconnect(SteamDisconnectReason.NetworkLost);
+        await TestPump.WaitUntilAsync(() => !sup.IsSteamConnected, ct);
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromMinutes(10), ct);
+        Assert.Equal(1, port.ConnectCount);
+
+        // IdleReason.Active clears stale _isInDoze and reconnects immediately!
+        idle.Push(IdleState.CreateActive(time.GetTimestamp()));
+        await TestPump.WaitUntilAsync(() => sup.IsSteamConnected && port.ConnectCount == 2, ct);
+
+        // Part B: In-flight connect completes AFTER StandbySleeping was already entered -> disconnects cleanly, then wakes!
+        port.HoldNextConnectedEvent = true;
+        port.EmitServerDisconnect(SteamDisconnectReason.NetworkLost);
+        await TestPump.WaitUntilAsync(() =>
+            !sup.IsSteamConnected && sup.GetDashboardSnapshot().LiveMatch.NextReconnectIn is not null, ct);
+        await TestPump.AdvanceAndSettleAsync(time, TimeSpan.FromSeconds(3), ct);
+        await TestPump.WaitUntilAsync(() => port.ConnectCount == 3, ct);
+
+        // Enter StandbySleeping while Connect #3 is still in-flight
+        idle.Push(new IdleState(true, IdleReason.StandbySleeping, TimeSpan.FromSeconds(60), time.GetTimestamp()));
+        await TestPump.WaitUntilAsync(() => sup.GetDashboardSnapshot().LiveMatch.IsStandbySleeping, ct);
+
+        // Connect #3 finishes during standby -> must immediately tear down cleanly!
+        port.ReleaseHeldConnectedEvent();
+        await TestPump.WaitUntilAsync(() => port.DisconnectCount >= 1 && !sup.IsSteamConnected, ct);
+        Assert.True(sup.GetDashboardSnapshot().LiveMatch.IsStandbySleeping);
+
+        // Unlock -> reconnects cleanly to Connect #4!
+        idle.Push(IdleState.CreateActive(time.GetTimestamp()));
+        await TestPump.WaitUntilAsync(() => sup.IsSteamConnected && port.ConnectCount == 4, ct);
+        Assert.False(sup.GetDashboardSnapshot().LiveMatch.IsStandbySleeping);
+    }
+
+    [Fact]
     public void MainShellView_ComputeEffectiveSafeArea_MergesCaptionBarAndAndroidImeCleanly()
     {
         // Tablet CaptionBar (36dp) overrides smaller StatusBar (24dp)
@@ -213,12 +313,18 @@ public sealed class AndroidCrossPlatformFixesTests
                     secondSubmitted.TrySetResult(code2);
                 });
 
+            var uiDispatchLock = new Lock();
             var vm = new OnboardingViewModel(
                 controller,
                 host,
                 new UiToastService(),
                 () => Task.CompletedTask,
-                dispatchToUi: static action => { action(); return Task.CompletedTask; });
+                dispatchToUi: action =>
+                {
+                    lock (uiDispatchLock)
+                        action();
+                    return Task.CompletedTask;
+                });
 
             await vm.InitializeAsync(startAtStep: 1, ct);
             Assert.True(vm.IsAndroid);
@@ -542,6 +648,99 @@ public sealed class AndroidCrossPlatformFixesTests
         finally
         {
             LocalizationService.Current.SetLanguage(originalLang);
+        }
+    }
+
+    private sealed class DelayedDisconnectSteamPort : ISteamPresencePort
+    {
+        private readonly Channel<SteamSessionEvent> _events = Channel.CreateUnbounded<SteamSessionEvent>();
+        private int _connectCount;
+        private int _disconnectCount;
+        private bool _hasHeldDisconnect;
+        private bool _hasHeldConnect;
+
+        public bool HoldNextGracefulDisconnectEvent { get; set; }
+        public bool HoldNextConnectedEvent { get; set; }
+        public int ConnectCount => Volatile.Read(ref _connectCount);
+        public int DisconnectCount => Volatile.Read(ref _disconnectCount);
+
+        public IAsyncEnumerable<SteamSessionEvent> Events => _events.Reader.ReadAllAsync();
+
+        public IAsyncEnumerable<AuthProgress> BeginQrAuthAsync(string deviceFriendlyName, CancellationToken ct)
+            => EmptyAuthAsync(ct);
+
+        public IAsyncEnumerable<AuthProgress> BeginCredentialAuthAsync(
+            string username, char[] passwordBuffer, string deviceFriendlyName, IAuthChallengeResponder responder, CancellationToken ct)
+            => EmptyAuthAsync(ct);
+
+        public Task ConnectAsync(SteamConnectOptions options, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _connectCount);
+            if (HoldNextConnectedEvent)
+            {
+                HoldNextConnectedEvent = false;
+                _hasHeldConnect = true;
+            }
+            else
+            {
+                _events.Writer.TryWrite(new SteamSessionEvent.Connected(options.Credentials.SteamId64, 30));
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task DisconnectAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _disconnectCount);
+            if (HoldNextGracefulDisconnectEvent)
+            {
+                HoldNextGracefulDisconnectEvent = false;
+                _hasHeldDisconnect = true;
+            }
+            else
+            {
+                _events.Writer.TryWrite(new SteamSessionEvent.Disconnected(SteamDisconnectReason.GracefulLocal, null));
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public void ReleaseHeldGracefulDisconnectEvent()
+        {
+            if (_hasHeldDisconnect)
+            {
+                _hasHeldDisconnect = false;
+                _events.Writer.TryWrite(new SteamSessionEvent.Disconnected(SteamDisconnectReason.GracefulLocal, null));
+            }
+        }
+
+        public void ReleaseHeldConnectedEvent()
+        {
+            if (_hasHeldConnect)
+            {
+                _hasHeldConnect = false;
+                _events.Writer.TryWrite(new SteamSessionEvent.Connected(76561198000000001UL, 30));
+            }
+        }
+
+        public void EmitServerDisconnect(SteamDisconnectReason reason)
+            => _events.Writer.TryWrite(new SteamSessionEvent.Disconnected(reason, null));
+
+        public Task SetGamesPlayedAsync(ulong shortcutGameId, string sanitizedExtraInfo, CancellationToken ct) => Task.CompletedTask;
+        public Task ClearGamesPlayedAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task SetPersonaStateAsync(bool online, CancellationToken ct) => Task.CompletedTask;
+        public Task<bool> TryRotateRefreshTokenAsync(SteamCredentials current, CancellationToken ct) => Task.FromResult(false);
+
+        public ValueTask DisposeAsync()
+        {
+            _events.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
+
+        private static async IAsyncEnumerable<AuthProgress> EmptyAuthAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.CompletedTask;
+            yield break;
         }
     }
 
